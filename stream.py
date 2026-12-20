@@ -8,7 +8,7 @@ class Decline(Exception):
 
 
 class Reject(Exception):
-    """A definite typing error."""
+    """A definite typing or Unicode encoding error."""
 
 
 class Declaration(NamedTuple):
@@ -31,6 +31,32 @@ def fields(obj, expected):
 def unique(pairs):
     obj = dict(pairs)
     require(len(obj) == len(pairs), "ambiguous record")
+    return obj
+
+
+def decode_record(raw):
+    """Validate Unicode scalar values in every JSON string, including keys."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise Reject("invalid UTF-8 in JSON") from exc
+    obj = json.loads(text, object_pairs_hook=unique)
+    # Strict UTF-8 already excludes surrogates in the unescaped source.
+    # json.loads combines escaped high/low pairs but retains unpaired halves.
+    if "\\u" in text:
+        pending = [obj]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, str):
+                try:
+                    item.encode("utf-8")
+                except UnicodeEncodeError as exc:
+                    raise Reject("unpaired surrogate in JSON string") from exc
+            elif isinstance(item, dict):
+                pending.extend(item)
+                pending.extend(item.values())
+            elif isinstance(item, list):
+                pending.extend(item)
     return obj
 
 
@@ -155,7 +181,7 @@ class Reader:
         for self.line, raw in enumerate(stream, 1):
             used += len(raw)
             require(self.line <= 30_000 and used <= 4_000_000, "file budget")
-            obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+            obj = decode_record(raw)
             if self.line == 1:
                 header(obj)
                 continue
