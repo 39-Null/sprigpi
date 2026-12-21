@@ -1,7 +1,8 @@
 # SprigPi
 
-SprigPi is an experimental, independent type checker for the axiom-free
-dependent-function fragment of Lean 4. It reads **lean4export 3.1.0 and
+SprigPi is an experimental, independent type checker for a fragment of
+Lean 4 with dependent functions and inductive declarations.
+It reads **lean4export 3.1.0 and
 3.2.0** NDJSON using only the Python 3.10+ standard library. It is incomplete
 and has no formal correctness proof.
 
@@ -44,32 +45,32 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 | Exit | Meaning |
 | --- | --- |
 | 0 | Checked all declarations in the stream |
-| 1 | Found a definite typing error, invalid UTF-8 or an unpaired JSON surrogate |
+| 1 | Rejected a signature, typing judgment or wire encoding |
 | 2 | Unsupported input, undecided conversion, or exceeded a limit |
 
 ## Scope
 
-Version 0.1.1 checks every JSON string, including keys and nested metadata,
-for Unicode scalar values. The reader accepts supplementary characters
-written as UTF-8 or escaped surrogate pairs. It rejects unpaired surrogates
-and invalid UTF-8. Existing restrictions on Lean names still apply.
+**Version 0.2.0** checks dependent products, lambdas, applications, lets,
+transparent definitions, theorem proofs, opaque constants and safe axioms.
+Each assumption must have a well-formed type. Acceptance is relative to
+the declared axioms. It does not establish their consistency. Theorems
+require a statement in Prop. Definitions unfold during type checking.
+Theorems, axioms and opaque constants are rigid.
 
-Supported terms include `Sort`, bound variables, instantiated earlier
-constants, application, lambda, dependent products and lets. Supported
-declarations are safe single definitions, theorems and safe opaque
-constants. Every declaration needs a body. A theorem also needs a statement
-in `Prop`. Prior definitions unfold, while theorem proofs and opaque values
-remain rigid after checking.
+For **3.2.0** exports the checker also handles a subset of single inductive
+families. Examples include enumerations, records with dependent fields,
+directly recursive constructors and a restricted form of equality with a
+single index. The reader checks Unicode scalars throughout the file and
+the wire encoding of byte literals. Literal evaluation is unsupported.
 
-The reader expects sequential node numbering and earlier dependencies. It
-declines axioms, inductives, recursion, quotients, projections, primitive
-literals, expression metadata and mutual declarations. The conversion
-procedure can decline terms that require function eta or proof irrelevance.
-It cannot handle the full Lean prelude or Mathlib. A successful run checks
-this fragment only and carries no formal certification.
+The checker can decline mutual and nested families, general indexed
+inductives, indirect recursion, quotients, noncanonical recursor signatures,
+unresolved conversions and files exceeding its resource limits. It cannot
+check the full Lean prelude or Mathlib. The 3.1.0 reader handles the core
+fragment without inductive blocks.
 
 The per-file limits are 30,000 rows, 4,000,000 bytes and 400,000 work ticks.
-Each tick counts one entry into a core operation such as type synthesis,
+Ticks account for core operations such as type synthesis,
 level evaluation, substitution, construction or comparison. A declaration
 has at most six universe parameters, a context at most 96 binders, and a
 region at most 65,536 normal nodes. Python's recursion limit also applies.
@@ -101,7 +102,7 @@ tests sample particular values.
 
 ### Terms
 
-[stream.py](stream.py) resolves names as paths and retains a graph of raw
+[stream.py](stream.py) checks a bounded input, resolves names as paths and retains a graph of raw
 expressions. [kernel.py](kernel.py) synthesizes a pair of normal forms
 for every expression, one for the term and one for its type. It checks both
 sides of applications and validates let annotations and assignments before
@@ -117,13 +118,47 @@ domain and codomain universes.
   surrounding binder is removed.
 * Rebuilding an application contracts any newly exposed beta redex.
   Definitions and let bindings reduce during synthesis.
-* Structural comparison uses interned node IDs within one region. Stuck
-  applications of a type family may require stronger conversion rules.
-  SprigPi declines undecided comparisons.
+* Conversion compares typed arguments of neutral terms at their domains.
+  It checks functions on a fresh variable and erases distinctions between
+  proofs of the same proposition. A polymorphic declaration using proof
+  irrelevance is checked again with all universe regions represented at once.
+  This prevents a local proof shortcut in one region from justifying the
+  generic conversion on its own.
 
 Declaration names become available to subsequent declarations only after
 every universe region has passed. Caches for normal forms and type
 synthesis are local to one region. No decision depends on file names.
+
+### Inductive families
+
+[families.py](families.py) checks the type and constructor telescopes,
+uniform parameters, field universes and the shape of recursive occurrences.
+[flags.py](flags.py) checks that the requested 3.2.0 features are admissible.
+For instance, a structure with eta needs projections and must be nonrecursive.
+
+[recursor.py](recursor.py) reconstructs the expected motive, minor premises,
+major premise and reduction rules using absolute binder levels. A supplied
+rule never runs as code. [reductions.py](reductions.py) computes supported
+recursor applications and projections from validated constructor information.
+A block becomes available to later definitions only after validation.
+
+## Reproduction and limitations
+
+On the [public Arena archive](https://arena.lean-lang.org/lean-arena-tests.tar.gz)
+published alongside [this round](https://github.com/leanprover/lean-kernel-arena/actions/runs/50683987815),
+both versions were run locally on the same 467 labeled inputs. Each row was
+checked against the expectations in the [published results](https://arena.lean-lang.org/results.json).
+The archive SHA-256 is
+`0b769475b9ac5f476cdaa9c699f1918207d9f1c197e97af5c76b4813560da9bc`.
+
+| Version | Valid accepted / 248 | Invalid rejected / 219 | Incorrect | Declined |
+| --- | ---: | ---: | ---: | ---: |
+| 0.1.1 | 40 | 23 | 0 | 404 |
+| 0.2.0 | 151 | 136 | 0 | 180 |
+
+The archive omits ten large valid inputs and eleven cases without expected
+outcomes. These local counts are specific to that snapshot. They do not
+establish correctness on arbitrary inputs or report an official score.
 
 ## Tests and provenance
 

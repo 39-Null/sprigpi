@@ -1,7 +1,8 @@
 """Type synthesis and strongly normalized terms for SprigPi."""
 
-from levels import regions
+from levels import regions, simultaneous
 from stream import Decline, Reject, require
+from reductions import compare_fields, field_type, project, reduce_app
 
 
 class Budget:
@@ -31,6 +32,9 @@ class Normal:
         self.nodes = []
         self.need = []
         self.edits = {}
+        self.rigid_types = {}
+        self.proof_step = False
+        self.raw = None
 
     def make(self, kind, *args):
         self.budget.tick()
@@ -43,6 +47,8 @@ class Normal:
             need = max(self.need[args[0]], self.need[args[1]] - 1)
         elif kind == "App":
             need = max(self.need[args[0]], self.need[args[1]])
+        elif kind == "Proj":
+            need = self.need[args[2]]
         else:  # Sort or a closed rigid constant
             need = 0
         index = len(self.nodes)
@@ -72,6 +78,9 @@ class Normal:
                 answer = self.lift(replacement, cutoff)
             else:
                 answer = self.make("V", index + shift)
+        elif kind == "Proj":
+            value = self.edit(args[2], cutoff, shift, replacement)
+            answer = project(self, args[0], args[1], value)
         elif kind == "App":
             fn = self.edit(args[0], cutoff, shift, replacement)
             arg = self.edit(args[1], cutoff, shift, replacement)
@@ -95,6 +104,10 @@ class Normal:
         node = self.nodes[fn]
         if node[0] == "Lam":
             return self.instantiate(node[2], arg)
+        if self.raw is not None and self.raw.recursors:
+            value = reduce_app(self, fn, arg)
+            if value is not None:
+                return value
         return self.make("App", fn, arg)
 
     def sort(self, term):
@@ -103,23 +116,115 @@ class Normal:
             raise Reject("expected a type")
         return node[1]
 
-    def equal_types(self, left, right):
-        """Only called on types. Decline genuinely undecided comparisons."""
+    def _bind(self, ctx, domain):
+        require(len(ctx) < 96, "conversion binder depth")
+        return ctx + ((domain, None),)
+
+    def _spine(self, term):
+        """Split a normal neutral at its variable or opaque head."""
+        args = []
+        while self.nodes[term][0] == "App":
+            self.budget.tick()
+            _, term, arg = self.nodes[term]
+            args.append(arg)
+        require(self.nodes[term][0] in ("V", "Rigid"), "unsupported neutral head")
+        args.reverse()
+        return term, args
+
+    def _head_type(self, head, ctx):
+        self.budget.tick()
+        node = self.nodes[head]
+        if node[0] == "V":
+            i = node[1]
+            require(0 <= i < len(ctx), "missing conversion context")
+            domain, value = ctx[-1 - i]
+            require(value is None, "unsubstituted local definition")
+            return self.lift(domain, i + 1)
+        require(head in self.rigid_types, "missing rigid annotation")
+        return self.rigid_types[head]
+
+    def _function(self, ty):
+        node = self.nodes[ty]
+        require(node[0] == "Pi", "unresolved neutral function type")
+        return node[1], node[2]
+
+    def _proposition(self, ty, ctx):
+        """Whether the *type* ty lives in Sort 0. Prop itself lives in Sort 1."""
+        self.budget.tick()
+        node = self.nodes[ty]
+        if node[0] == "Sort":
+            return False
+        if node[0] == "Pi":
+            # imax u v is zero exactly when the codomain's universe v is zero.
+            return self._proposition(node[2], self._bind(ctx, node[1]))
+        head, args = self._spine(ty)
+        classifier = self._head_type(head, ctx)
+        for arg in args:
+            _, body = self._function(classifier)
+            classifier = self.instantiate(body, arg)
+        result = self.nodes[classifier]
+        require(result[0] == "Sort", "unresolved sort of neutral type")
+        return result[1].zero
+
+    def _neutral(self, left, right, ctx):
+        """Compare checked neutrals in a position where proofs cannot be erased.
+
+        Earlier equal arguments justify using the left substitution to give
+        the next pair a common type, even if the family is dependent.
+        """
+        lh, xs = self._spine(left)
+        rh, ys = self._spine(right)
+        ty = self._head_type(lh, ctx)
+        if lh != rh:
+            self._head_type(rh, ctx)
+            raise Reject("different neutral heads")
+        require(len(xs) == len(ys), "inconsistent neutral arity")
+        for i, (x, y) in enumerate(zip(xs, ys, strict=True)):
+            domain, body = self._function(ty)
+            self._equal_at(x, y, domain, ctx)
+            if i + 1 < len(xs):
+                ty = self.instantiate(body, x)
+
+    def _equal_at(self, left, right, ty, ctx):
+        """Compare two already typed terms at their common type ty."""
         self.budget.tick()
         if left == right:
             return
+        if self._proposition(ty, ctx):
+            self.proof_step = True
+            return
+        kind = self.nodes[ty][0]
+        if kind == "Sort":
+            self.equal_types(left, right, ctx)
+        elif kind == "Pi":
+            # Function eta. Weaken each function before applying it to the
+            # same fresh variable. The codomain already binds this variable.
+            domain, body = self._function(ty)
+            extended = self._bind(ctx, domain)
+            arg = self.make("V", 0)
+            x = self.apply(self.lift(left, 1), arg)
+            y = self.apply(self.lift(right, 1), arg)
+            self._equal_at(x, y, body, extended)
+        else:
+            if self.raw is None or not compare_fields(self, left, right, ty, ctx):
+                self._neutral(left, right, ctx)
+
+    def equal_types(self, left, right, ctx=()):
+        """Compare already checked types. The context uses Pass.infer's format."""
+        self.budget.tick()
+        if left == right:
+            return
+        require(max(self.need[left], self.need[right]) <= len(ctx), "missing conversion context")
         x, y = self.nodes[left], self.nodes[right]
         if x[0] == y[0] == "Pi":
-            self.equal_types(x[1], y[1])
-            self.equal_types(x[2], y[2])
+            self.equal_types(x[1], y[1], ctx)
+            self.equal_types(x[2], y[2], self._bind(ctx, x[1]))
         elif x[0] == y[0] == "Sort":
             raise Reject("different universe levels")
         elif x[0] in ("Sort", "Pi") or y[0] in ("Sort", "Pi"):
             raise Reject(f"incompatible type heads {x[0]} and {y[0]}")
         else:
-            # Distinct arguments of a neutral type family might be proofs
-            # of one proposition or agree after function eta expansion.
-            raise Decline("neutral conversion outside structural equality")
+            self._neutral(left, right, ctx)
 
 
 class Pass:
@@ -130,6 +235,8 @@ class Pass:
         self.known = known
         self.budget = budget
         self.nf = Normal(budget)
+        self.nf.raw = raw
+        self.nf.constant = self.constant
         self.zero = zero
         self.levels = {}
         self.typed = {}
@@ -168,6 +275,7 @@ class Pass:
             value, _ = self.infer(decl.value, scope)
         else:
             value = self.nf.make("Rigid", name, us)
+            self.nf.rigid_types[value] = annotation
         return value, annotation
 
     def infer(self, expr, env, ctx=()):
@@ -192,13 +300,17 @@ class Pass:
                 value = nf.make("V", i) if assignment is None else nf.lift(assignment, i + 1)
             case ("const", name, indices):
                 value, ty = self.constant(name, tuple(self.level(i, env) for i in indices))
+            case ("proj", name, index, expr_id):
+                obj, obj_type = self.infer(expr_id, env, ctx)
+                ty = field_type(nf, name, index, obj, obj_type)
+                value = project(nf, name, index, obj)
             case ("app", fn, arg):
                 f, fty = self.infer(fn, env, ctx)
                 pi = nf.nodes[fty]
                 if pi[0] != "Pi":
                     raise Reject("applied a non-function")
                 x, xty = self.infer(arg, env, ctx)
-                nf.equal_types(pi[1], xty)
+                nf.equal_types(pi[1], xty, ctx)
                 ty = nf.instantiate(pi[2], x)
                 value = nf.apply(f, x)
             case ("lam" | "forallE", domain, body):
@@ -216,7 +328,7 @@ class Pass:
                 d, dty = self.infer(annotation, env, ctx)
                 nf.sort(dty)
                 x, xty = self.infer(rhs, env, ctx)
-                nf.equal_types(d, xty)
+                nf.equal_types(d, xty, ctx)
                 b, bty = self.infer(body, env, ctx + ((d, x),))
                 value, ty = nf.instantiate(b, x), nf.instantiate(bty, x)
             case _:
@@ -232,19 +344,39 @@ class Pass:
         u = self.nf.sort(target_type)
         if decl.tag == "thm" and not u.zero:
             raise Reject("theorem statement must be a proposition")
+        if decl.tag == "axiom":
+            # Assumptions enter the signature only after their type has checked.
+            return
         _, inferred = self.infer(decl.value, env)
         self.nf.equal_types(target, inferred)
 
 
 def check(reader, stream, budget):
+    from families import check_block
+    from stream import Block
     known = {}
     for decl in reader.read(stream):
+        if isinstance(decl, Block):
+            check_block(reader, decl.spec, known, budget, Pass)
+            continue
         if decl.name in known:
             raise Reject("repeated declaration name")
+        proof_step = False
         for zero, values in regions(len(decl.params)):
             region = Pass(reader, known, budget, zero)
             region.check(decl, values)
+            proof_step |= region.nf.proof_step
             budget.regions += 1
             budget.peak_nodes = max(budget.peak_nodes, len(region.nf.nodes))
+        if proof_step and decl.params:
+            # Do not accept by treating a symbolic type as Prop only at
+            # selected instantiations. Recheck with one uniform derivation.
+            zero, values = simultaneous(len(decl.params))
+            uniform = Pass(reader, known, budget, zero)
+            try:
+                uniform.check(decl, values)
+            except Reject as exc:
+                raise Decline("nonuniform proof conversion") from exc
+            budget.peak_nodes = max(budget.peak_nodes, len(uniform.nf.nodes))
         known[decl.name] = decl
         budget.declarations += 1

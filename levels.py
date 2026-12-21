@@ -43,3 +43,33 @@ def regions(n):
     params = tuple(Level(0, (0,) * i + (1,) + (0,) * (n - i - 1)) for i in range(n))
     for mask in product((False, True), repeat=n):
         yield zero, tuple(params[i] if present else zero for i, present in enumerate(mask))
+
+
+class Spectrum(NamedTuple):
+    """A level evaluated in all regions at once, with a fixed region ordering.
+
+    In a generic conversion judgment a proposition must be in Prop for every
+    valuation. It is not sufficient for different conversion rules to apply
+    in different regions. This representation keeps the decisions uniform.
+    """
+    parts: tuple[Level, ...]
+
+    @property
+    def zero(self):
+        return all(part.zero for part in self.parts)
+
+    def succ(self):
+        return Spectrum(tuple(x.succ() for x in self.parts))
+
+    def join(self, other):
+        return Spectrum(tuple(x.join(y) for x, y in zip(self.parts, other.parts, strict=True)))
+
+    def imax(self, other):
+        return Spectrum(tuple(x.imax(y) for x, y in zip(self.parts, other.parts, strict=True)))
+
+
+def simultaneous(n):
+    """The same canonical level algebra, retaining the entire partition."""
+    cases = tuple(regions(n))
+    zero = Spectrum(tuple(z for z, _ in cases))
+    return zero, tuple(Spectrum(tuple(env[i] for _, env in cases)) for i in range(n))

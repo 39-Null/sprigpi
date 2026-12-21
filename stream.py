@@ -1,5 +1,6 @@
 """A small, streaming reader for the dependent-function fragment of lean4export."""
 import json
+import re
 from typing import NamedTuple
 
 
@@ -8,7 +9,11 @@ class Decline(Exception):
 
 
 class Reject(Exception):
-    """A definite typing or Unicode encoding error."""
+    """A definite error in typing, the signature, or its wire representation."""
+
+
+class Block(NamedTuple):
+    spec: dict
 
 
 class Declaration(NamedTuple):
@@ -16,7 +21,7 @@ class Declaration(NamedTuple):
     name: tuple
     params: tuple
     annotation: int
-    value: int
+    value: int | None
 
 
 def require(condition, message):
@@ -92,6 +97,12 @@ class Reader:
         self.levels = [("zero",)]
         self.exprs = []
         self.line = 0
+        self.version = None
+        self.families = {}
+        self.recursors = {}
+        self.constructors = {}
+        self.widths = {}
+        self.recursive_fields = {}
 
     def name(self, index):
         return self.names[ref(self.names, index)]
@@ -102,7 +113,7 @@ class Reader:
         fields(obj, "pre " + key)
         atom = obj[key]
         if tag == "num":
-            natural(atom)
+            require(type(atom) is int and 0 <= atom < 2**32, "name numeral")
         else:
             require(isinstance(atom, str) and atom and "\0" not in atom, "name component")
         prefix = self.name(obj["pre"])
@@ -123,6 +134,13 @@ class Reader:
         def child(i):
             return ref(self.exprs, i)
 
+        if tag == "proj":
+            fields(obj, "typeName idx struct")
+            return tag, self.name(obj["typeName"]), natural(obj["idx"]), child(obj["struct"])
+        if tag == "mdata":
+            fields(obj, "expr data")
+            require(isinstance(obj["data"], dict), "metadata map")
+            return self.exprs[child(obj["expr"])]
         if tag == "bvar":
             return tag, natural(obj)
         if tag == "sort":
@@ -148,7 +166,10 @@ class Reader:
 
     def declaration(self, tag, obj):
         common = "name type value levelParams all"
-        if tag == "def":
+        if tag == "axiom":
+            fields(obj, "name type levelParams isUnsafe")
+            require(obj["isUnsafe"] is False, "only safe axioms")
+        elif tag == "def":
             fields(obj, common + " safety hints")
             require(obj["safety"] == "safe", "only total safe definitions")
             hints = obj["hints"]
@@ -166,29 +187,53 @@ class Reader:
             raise Decline("unsupported declaration " + tag)
         name = self.name(obj["name"])
         require(name, "anonymous declaration")
-        group = tuple(self.name(i) for i in array(obj["all"]))
+        group = tuple(self.name(i) for i in array(obj.get("all", [])))
         require(group in ((), (name,)), "mutual declarations")
         params = tuple(self.name(i) for i in array(obj["levelParams"]))
         require(len(params) <= 6 and all(params), "universe binder limit or anonymous binder")
         if len(set(params)) != len(params):
             raise Reject("duplicate universe binder")
-        return Declaration(tag, name, params, ref(self.exprs, obj["type"]),
-                           ref(self.exprs, obj["value"]))
+        body = None if tag == "axiom" else ref(self.exprs, obj["value"])
+        return Declaration(tag, name, params, ref(self.exprs, obj["type"]), body)
 
-    def read(self, stream):
-        count = 0
-        used = 0
+    def records(self, stream):
+        """Check wire syntax throughout the bounded file before semantic checking.
+
+        An unsupported dependency does not hide malformed literal encodings
+        later in the stream. Discarding a JSON object here never implies that
+        the corresponding expression has been type checked.
+        """
+        used, rows = 0, []
+
         for self.line, raw in enumerate(stream, 1):
             used += len(raw)
             require(self.line <= 30_000 and used <= 4_000_000, "file budget")
             obj = decode_record(raw)
             if self.line == 1:
                 header(obj)
+                self.version = obj["meta"]["format"]["version"]
                 continue
             require(isinstance(obj, dict) and len(obj) in (1, 2), "unknown record")
+            if "ie" in obj and "byteArrayVal" in obj and self.version == "3.2.0":
+                raw_bytes = obj["byteArrayVal"]
+                if (not isinstance(raw_bytes, str) or len(raw_bytes) % 2 or
+                        re.search("[^0-9a-f]", raw_bytes)):
+                    raise Reject("invalid lowercase hexadecimal byte literal")
+            if "ie" in obj and "strVal" in obj:
+                if not isinstance(obj["strVal"], str) or chr(0) in obj["strVal"]:
+                    raise Reject("invalid string literal")
+            rows.append(obj)
+        return rows
+
+    def read(self, stream):
+        count = 0
+        for self.line, obj in enumerate(self.records(stream), 2):
             if len(obj) == 1:
                 count += 1
-                yield self.declaration(*next(iter(obj.items())))
+                if "inductive" in obj:
+                    yield Block(obj["inductive"])
+                else:
+                    yield self.declaration(*next(iter(obj.items())))
                 continue
             kinds = obj.keys() & {"in", "ie", "il"}
             require(len(kinds) == 1, "unknown node index")

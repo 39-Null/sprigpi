@@ -145,11 +145,11 @@ class Typing(unittest.TestCase):
         e.decl("opaqueMismatch", e.const(n), e.pi(e.prop, e.x))
         self.verdict(1, "incompatible type heads")
 
-    def test_unsupported_assumption(self):
+    def test_unsafe_assumption(self):
         e = self.e
-        ax = dict(name=e.name("hypothesis"), type=e.prop, levelParams=[], isUnsafe=False)
+        ax = dict(name=e.name("hypothesis"), type=e.prop, levelParams=[], isUnsafe=True)
         e.rows.append({"axiom": ax})
-        self.verdict(2, "unsupported declaration")
+        self.verdict(2, "only safe axioms")
 
     def test_budget(self):
         self.e.identity()
