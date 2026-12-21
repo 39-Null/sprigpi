@@ -64,14 +64,18 @@ def reduce_app(nf, fn, major):
         idx, fields = owner[1], data[p:]
     elif spec["isK"] and not n:
         idx, fields = 0, []
-    elif spec["isK"] and n == 1:
-        # This indexed fragment only supports one nullary reflexive constructor.
+    elif spec["isK"] and n:
+        # Flags and arities guarantee a unique nullary reflexive constructor.
         _, annot = nf.constant(ctors[0].name, head[2][1:])
         for arg in prefix[:p]:
             annot = nf.instantiate(nf._function(annot)[1], arg)
         _, result = split(annot, nf)
-        if result[-1] != prefix[-1]:
-            raise Decline("unresolved reflexive index conversion")
+        if result[p:] != prefix[-n:]:
+            # The indices may coincide after substituting an open variable.
+            # Leave the redex intact. Normal.edit replays applications after
+            # substitution. A later failed conversion cannot establish falsity.
+            nf.budget.pending_k = True
+            return None
         idx, fields = 0, []
     elif spec["hasEta"]:
         idx = 0
@@ -82,6 +86,29 @@ def reduce_app(nf, fn, major):
     result = prefix[p+1+idx]
     for arg in fields:
         result = nf.apply(result, arg)
-    for j in nf.raw.recursive_fields[ctors[idx].name]:
-        result = nf.apply(result, nf.apply(fn, fields[j]))
+    recursive = nf.raw.recursive_fields[ctors[idx].name]
+    if n and recursive:
+        # Rebuild the recursive call at the field's indices. Reusing the
+        # parent's indices would be wrong for e.g. a tail at length n-1.
+        _, field_ty = nf.constant(ctors[idx].name, h[2])
+        for parameter in data[:p]:
+            field_ty = nf.instantiate(nf._function(field_ty)[1], parameter)
+        common = fn
+        for _ in range(n):
+            require(nf.nodes[common][0] == "App", "missing major indices")
+            common = nf.nodes[common][1]
+        for j, value in enumerate(fields):
+            domain, body = nf._function(field_ty)
+            if j in recursive:
+                head_j, args = split(domain, nf)
+                require(head_j[:2] == ("Rigid", family) and len(args) == p + n,
+                        "noncanonical recursive domain")
+                call = common
+                for index in args[p:]:
+                    call = nf.apply(call, index)
+                result = nf.apply(result, nf.apply(call, value))
+            field_ty = nf.instantiate(body, value)
+    else:
+        for j in recursive:
+            result = nf.apply(result, nf.apply(fn, fields[j]))
     return result

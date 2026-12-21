@@ -12,6 +12,7 @@ class Budget:
         self.declarations = 0
         self.regions = 0
         self.peak_nodes = 0
+        self.pending_k = False
 
     def tick(self):
         self.steps += 1
@@ -240,6 +241,31 @@ class Pass:
         self.zero = zero
         self.levels = {}
         self.typed = {}
+        self.numerals = []
+
+    def literal(self, number):
+        """Lower small numerals to checked constructors. No arithmetic by name."""
+        nat, z, s = ("Nat",), ("Nat", "zero"), ("Nat", "succ")
+        if not self.numerals:
+            family = self.raw.families.get(nat)
+            if family is None:
+                raise Reject("natural literal requires the Nat inductive")
+            spec, ctors = family
+            if (spec["numParams"] or spec["numIndices"] or self.known[nat].params
+                    or [c.name for c in ctors] != [z, s]):
+                raise Reject("invalid Nat family for literals")
+            ty, kind = self.constant(nat, ())
+            zero, zero_type = self.constant(z, ())
+            successor, succ_type = self.constant(s, ())
+            if (self.nf.nodes[kind] != ("Sort", self.zero.succ()) or zero_type != ty
+                    or self.nf.nodes[succ_type] != ("Pi", ty, ty)):
+                raise Reject("invalid natural constructor types")
+            self.numerals.append(zero)
+            self.nat_type = ty
+            self.successor = successor
+        while len(self.numerals) <= number:
+            self.numerals.append(self.nf.apply(self.successor, self.numerals[-1]))
+        return self.numerals[number], self.nat_type
 
     def level(self, index, env):
         self.budget.tick()
@@ -288,6 +314,9 @@ class Pass:
         form = self.raw.exprs[expr]
         nf = self.nf
         match form:
+            case ("natVal", n):
+                require(len(n) <= 4 and int(n) <= 512, "natural expansion budget")
+                value, ty = self.literal(int(n))
             case ("sort", i):
                 u = self.level(i, env)
                 value, ty = nf.make("Sort", u), nf.make("Sort", u.succ())
@@ -378,5 +407,15 @@ def check(reader, stream, budget):
             except Reject as exc:
                 raise Decline("nonuniform proof conversion") from exc
             budget.peak_nodes = max(budget.peak_nodes, len(uniform.nf.nodes))
+        # Only already validated, transparent identities of the exact shape
+        # (fun T : Sort u => T) are safe to erase in recursor binder domains.
+        if decl.tag == "def" and len(decl.params) == 1:
+            rhs = reader.exprs[decl.value]
+            if rhs[0] == "lam":
+                domain = reader.exprs[rhs[1]]
+                if (domain[0] == "sort" and reader.levels[domain[1]] == ("param", decl.params[0])
+                        and reader.exprs[rhs[2]] == ("bvar", 0)
+                        and reader.exprs[decl.annotation] == ("forallE", rhs[1], rhs[1])):
+                    reader.sort_identities.add(decl.name)
         known[decl.name] = decl
         budget.declarations += 1

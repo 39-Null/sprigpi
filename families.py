@@ -85,7 +85,8 @@ def check_target(run, expr, family, levels, p, n, count, context):
             raise Decline("computed constructor parameter")
     for i in args[p:]:
         valid(not occurs(nf, i, family), "recursive index")
-        require(nf.nodes[i][0] == "V", "nonvariable index outside supported fragment")
+        # The resulting index has already been type checked in the telescope.
+        # Its exact syntax must reappear in the reconstructed minor premise.
 
 
 def check_field(run, term, family, levels, p, n, count, context):

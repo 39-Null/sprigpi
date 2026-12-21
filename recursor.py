@@ -83,12 +83,22 @@ class Graph:
         if kind == "bvar":
             definite(args[0] < len(env), "unbound variable")
             out = env[-1-args[0]]
+        elif kind == "natVal":
+            out = self.node("natVal", args[0])
         elif kind == "sort":
             out = self.node("sort", self.level(args[0], scope))
         elif kind == "const":
             out = self.node("const", args[0], tuple(self.level(u, scope) for u in args[1]))
         elif kind == "app":
-            out = self.node("app", *(self.read(j, scope, env, depth) for j in args))
+            fn, arg = (self.read(j, scope, env, depth) for j in args)
+            f, a = self.nodes[fn], self.nodes[arg]
+            # A checked identity may be unfolded when the supplied type and
+            # its universe agree exactly, including inside computation rules.
+            if (f[0] == "const" and f[1] in self.reader.sort_identities and len(f[2]) == 1
+                    and a[0] == "sort" and self.nodes[f[2][0]] == ("succ", a[1])):
+                out = arg
+            else:
+                out = self.node("app", fn, arg)
         elif kind in ("lam", "forallE", "letE"):
             before = [self.read(j, scope, env, depth) for j in args[:-1]]
             body = self.read(args[-1], scope, env + (self.var(depth),), depth + 1)
@@ -153,16 +163,16 @@ def _validate(reader, spec, ctors, rec):
     fields(rec, "name type all isUnsafe k levelParams numIndices numMinors numMotives numParams rules")
     require(rec["isUnsafe"] is False and type(rec["k"]) is bool, "unsafe or unknown recursor")
     indices = natural(spec["numIndices"])
-    require(natural(spec["numNested"]) == 0 and indices <= 1, "nested or multiple indices")
+    require(natural(spec["numNested"]) == 0 and indices <= 8, "nested or excessive indices")
     family = reader.name(spec["name"])
     require(tuple(map(reader.name, array(spec["all"]))) == (family,), "mutual inductive")
     require(reader.name(rec["name"]) == family + ("rec",), "nonstandard recursor name")
     definite(tuple(map(reader.name, array(rec["all"]))) == (family,), "family list mismatch")
     p, n = natural(spec["numParams"]), len(ctors)
     require(p + n <= 90, "recursor arity limit")
-    if indices:
-        require(n == 1 and natural(ctors[0]["numFields"]) == 0 and spec["isRec"] is False,
-                "indexed constructor outside the nullary fragment")
+    if indices > 1:
+        require(natural(rec["numIndices"]) == indices,
+                "unsupported multi-index shape")
     definite(natural(rec["numParams"]) == p and natural(rec["numIndices"]) == indices
              and natural(rec["numMotives"]) == 1 and natural(rec["numMinors"]) == n,
              "arity mismatch")
@@ -198,6 +208,19 @@ def _validate(reader, spec, ctors, rec):
     rec_levels = ((elim,) if large else ()) + family_levels
     target = g.apply(g.node("const", family, family_levels), *variables)
 
+    def family_indices(node):
+        # Match a saturated family at the original parameters. Each index is
+        # interpreted in the field's own context, not the major's context.
+        rev = []
+        for _ in range(indices):
+            value = g.nodes[node]
+            require(value[0] == "app" and value[2] not in g.mentions,
+                    "invalid recursive index expression")
+            rev.append(value[2])
+            node = value[1]
+        require(node == target, "indirect recursion or noncanonical family application")
+        return tuple(reversed(rev))
+
     def major_telescope(depth):
         # The motive and the final target bind their own fresh copy of
         # the index before the major premise. Both copies share the parameters.
@@ -219,20 +242,11 @@ def _validate(reader, spec, ctors, rec):
         depth = len(prefix)
         fields_ty, end, local = g.telescope(body, count, scope, locs, depth)
         constructed = g.read(end, scope, local, depth + count)
-        index_args = ()
-        if indices:
-            value = g.nodes[constructed]
-            require(value[0] == "app" and value[1] == target and value[2] in variables,
-                    "constructor index must be a parameter")
-            index_args = (value[2],)
-        else:
-            require(constructed == target, "noncanonical constructor result")
-        for field in fields_ty:
-            require(field == target or field not in g.mentions, "indirect recursion")
-        recursive = [j for j, field in enumerate(fields_ty) if field == target]
+        index_args = family_indices(constructed)
+        recursive = [j for j, field in enumerate(fields_ty) if field in g.mentions]
         constructors.append((name, scope, body, count, recursive))
         args = local[p:]
-        ih = [g.apply(motive, args[j]) for j in recursive]
+        ih = [g.apply(motive, *family_indices(fields_ty[j]), args[j]) for j in recursive]
         made = g.apply(g.node("const", name, family_levels), *local)
         minor = g.bind("forallE", fields_ty + ih, g.apply(motive, *index_args, made))
         prefix.append(minor)
@@ -254,7 +268,7 @@ def _validate(reader, spec, ctors, rec):
         definite(natural(rule["nfields"]) == count, "rule field arity")
         types, _, local = g.telescope(body, count, scope, variables, len(prefix))
         args = local[p:]
-        calls = [g.apply(rec_fn, *common, args[j]) for j in recursive]
+        calls = [g.apply(rec_fn, *common, *family_indices(types[j]), args[j]) for j in recursive]
         rhs = g.apply(g.var(p + 1 + i), *args, *calls)
         expected = g.bind("lam", prefix + types, rhs)
         actual = g.read(rule["rhs"], rec_scope)

@@ -103,6 +103,7 @@ class Reader:
         self.constructors = {}
         self.widths = {}
         self.recursive_fields = {}
+        self.sort_identities = set()
 
     def name(self, index):
         return self.names[ref(self.names, index)]
@@ -134,6 +135,11 @@ class Reader:
         def child(i):
             return ref(self.exprs, i)
 
+        if tag == "natVal":
+            require(isinstance(obj, str) and re.fullmatch(r"0|[1-9][0-9]*", obj),
+                    "noncanonical natural literal")
+            # Do not force an unused decimal node to allocate its unary form.
+            return tag, obj
         if tag == "proj":
             fields(obj, "typeName idx struct")
             return tag, self.name(obj["typeName"]), natural(obj["idx"]), child(obj["struct"])

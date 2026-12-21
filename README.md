@@ -50,7 +50,7 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 
 ## Scope
 
-**Version 0.2.0** checks dependent products, lambdas, applications, lets,
+**Version 0.3.0** checks dependent products, lambdas, applications, lets,
 transparent definitions, theorem proofs, opaque constants and safe axioms.
 Each assumption must have a well-formed type. Acceptance is relative to
 the declared axioms. It does not establish their consistency. Theorems
@@ -59,9 +59,16 @@ Theorems, axioms and opaque constants are rigid.
 
 For **3.2.0** exports the checker also handles a subset of single inductive
 families. Examples include enumerations, records with dependent fields,
-directly recursive constructors and a restricted form of equality with a
-single index. The reader checks Unicode scalars throughout the file and
-the wire encoding of byte literals. Literal evaluation is unsupported.
+directly recursive constructors and a subset of indexed families with up to
+eight indices. Recursive calls specialize to the indices of each field.
+For an unresolved reflexive index, reduction stays suspended and can resume
+after substitution. A later rejection in that file falls back to a decline.
+
+Small natural literals (0 through 512) expand to zero and successor after
+checking the inductive signature and both constructor types. The checker
+never evaluates arithmetic by matching the name of an operation. The reader
+checks Unicode scalars and the wire encoding of byte literals. String and
+byte-array evaluation are unsupported.
 
 The checker can decline mutual and nested families, general indexed
 inductives, indirect recursion, quotients, noncanonical recursor signatures,
@@ -146,7 +153,7 @@ A block becomes available to later definitions only after validation.
 
 On the [public Arena archive](https://arena.lean-lang.org/lean-arena-tests.tar.gz)
 published alongside [this round](https://github.com/leanprover/lean-kernel-arena/actions/runs/50683987815),
-both versions were run locally on the same 467 labeled inputs. Each row was
+all three versions were run locally on the same 467 labeled inputs. Each row was
 checked against the expectations in the [published results](https://arena.lean-lang.org/results.json).
 The archive SHA-256 is
 `0b769475b9ac5f476cdaa9c699f1918207d9f1c197e97af5c76b4813560da9bc`.
@@ -155,6 +162,7 @@ The archive SHA-256 is
 | --- | ---: | ---: | ---: | ---: |
 | 0.1.1 | 40 | 23 | 0 | 404 |
 | 0.2.0 | 151 | 136 | 0 | 180 |
+| 0.3.0 | 160 | 160 | 0 | 147 |
 
 The archive omits ten large valid inputs and eleven cases without expected
 outcomes. These local counts are specific to that snapshot. They do not
