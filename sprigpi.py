@@ -1,16 +1,18 @@
-"""SprigPi 0.3.0. Usage: python3 sprigpi.py [--explain] FILE.ndjson"""
+"""SprigPi 0.4.0. Usage: python3 sprigpi.py [--explain] FILE.ndjson"""
 import sys
 
 from kernel import Budget, check
 from stream import Decline, Reader, Reject
 
 
-def decide(stream, limit=400_000):
+def decide(stream, limit=None):
     reader = Reader()
     budget = Budget(limit)
     try:
         check(reader, stream, budget)
     except Reject as exc:
+        if budget.pending_application:
+            return 2, f"decline at line {reader.line}: suspended closed application"
         if budget.pending_k:
             return 2, f"decline at line {reader.line}: unresolved reflexive index conversion"
         return 1, f"reject at line {reader.line}: {exc}"

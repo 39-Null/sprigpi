@@ -5,10 +5,21 @@ from families import split
 
 def project(nf, name, index, term):
     """Reduce a constructor projection; keep projections on variables neutral."""
-    head, args = split(term, nf)
+    if nf.nodes[term][0] == "History":
+        from folds import project_first
+        return project_first(nf, term, name, index)
+    head = nf.nodes[nf.heads[term]]
+    require(head[0] not in ("History", "Shift"), "unforced numeral fold")
     spec, constructors = nf.raw.families[name]
     if head[0] == "Rigid" and head[1] == constructors[0].name:
-        return args[spec["numParams"] + index]
+        # Recover one argument backwards from the known constructor
+        # width. Parameters are to the left of every projected field.
+        width = nf.raw.widths[constructors[0].name]
+        require(nf.lengths[term] == spec["numParams"] + width, "constructor saturation")
+        for _ in range(width - 1 - index):
+            nf.budget.tick()
+            term = nf.nodes[term][1]
+        return nf.nodes[term][2]
     return nf.make("Proj", name, index, term)
 
 
@@ -23,12 +34,62 @@ def field_type(nf, name, i, value, ty):
     if i >= nf.raw.widths[ctors[0].name]:
         raise Reject("invalid projection index")
     _, current = nf.constant(ctors[0].name, head[2])
-    for k in range(spec["numParams"] + i):
+    n = spec["numParams"] + i
+    if (n >= 16 and len(args) == spec["numParams"] and not spec["numIndices"]
+            and spec["numParams"] + nf.raw.widths[ctors[0].name] > 94):
+        # For a previously checked syntactic telescope the field type is
+        # the i-th domain in the context of the parameters and earlier
+        # fields. Strip the binders before substituting. This avoids
+        # rewriting all later fields for every parameter and projection.
+        for _ in range(n):
+            nf.budget.tick()
+            _, current = nf._function(current)
+        domain, _ = nf._function(current)
+        # Keep every slot, oldest first. An unknown mask (-1) demands
+        # all projections. The simultaneous substitution rejects any use
+        # of an absent argument, even if interrupted by another reduction.
+        needed = nf.support[domain]
+        values = list(args)
+        for k in range(i):
+            if (needed >> (i - 1 - k)) & 1:
+                values.append(project(nf, name, k, value))
+            else:
+                values.append(None)
+        return nf.instantiate_many(domain, values)
+    for k in range(n):
         _, body = nf._function(current)
         arg = args[k] if k < len(args) else project(nf, name, k-len(args), value)
         current = nf.instantiate(body, arg)
     domain, _ = nf._function(current)
     return domain
+
+
+def closed_unit(nf, ty):
+    """A closed, unparameterized eta record with only unit fields is unit.
+
+    No field value or field projection is inspected. A dependent field
+    or a non-record type goes through the ordinary comparison instead.
+    Each successful subproblem is shared, even when a large tree of
+    projections would have repeated the same components.
+    """
+    node = nf.nodes[ty]
+    if node[0] != "Rigid":
+        return False
+    info = nf.raw.families.get(node[1])
+    if info is None or not info[0]["hasEta"] or info[0]["numParams"]:
+        return False
+    nf.budget.tick()
+    if ty in nf.unit_types:
+        return nf.unit_types[ty]
+    ctor = info[1][0]
+    _, current = nf.constant(ctor.name, node[2])
+    for _ in range(nf.raw.widths[ctor.name]):
+        field, current = nf._function(current)
+        if not closed_unit(nf, field):
+            nf.unit_types[ty] = False
+            return False
+    nf.unit_types[ty] = current == ty
+    return nf.unit_types[ty]
 
 
 def compare_fields(nf, left, right, ty, ctx):
@@ -39,6 +100,8 @@ def compare_fields(nf, left, right, ty, ctx):
     info = nf.raw.families.get(name)
     if info is None or not info[0]["hasEta"]:
         return False
+    if closed_unit(nf, ty):
+        return True
     spec, ctors = info
     for k in range(nf.raw.widths[ctors[0].name]):
         ty_k = field_type(nf, name, k, left, ty)
@@ -49,15 +112,93 @@ def compare_fields(nf, left, right, ty, ctx):
     return True
 
 
+def separates_binder(nf, a, b):
+    """Identity vs a captured variable, even under future substitutions.
+
+    The inner binder is rigid and the outer variable cannot acquire this
+    dependency by capture-avoiding substitution. Only certify monomorphic
+    ground data: neither proof irrelevance nor record eta can identify the
+    two results. Variable-vs-variable in an outer scope remains unresolved.
+    """
+    if a[0] != "Lam" or b[0] != "Lam" or a[1] != b[1]:
+        return False
+    x, y = nf.nodes[a[2]], nf.nodes[b[2]]
+    if not (x[0] == y[0] == "V" and min(x[1], y[1]) == 0 and x[1] != y[1]):
+        return False
+    domain = nf.nodes[a[1]]
+    kind = nf.rigid_types.get(a[1])
+    if domain[0] != "Rigid" or domain[2] or kind is None:
+        return False
+    sort = nf.nodes[kind]
+    family = nf.raw.families.get(domain[1])
+    if sort[0] != "Sort" or sort[1].may_zero or family is None:
+        return False
+    spec, ctors = family
+    return (not spec["hasEta"] and not spec["isImpredicative"]
+            and not spec["numParams"] and not spec["numIndices"]
+            and len(ctors) >= 2)
+
+
+def distinct_data(nf, x, y):
+    """Recognize a rigid mismatch that no local substitution can erase."""
+    a, b = nf.nodes[x], nf.nodes[y]
+    if separates_binder(nf, a, b):
+        return True
+    if (a[0] != "Rigid" or b[0] != "Rigid" or a[1] == b[1]
+            or a[2] or b[2] or x not in nf.rigid_types or y not in nf.rigid_types):
+        return False
+    first = nf.raw.constructors.get(a[1])
+    other = nf.raw.constructors.get(b[1])
+    if first is None or other is None or first[0] != other[0]:
+        return False
+    ty = nf.rigid_types[x]
+    if nf.rigid_types[y] != ty or nf.nodes[ty] != ("Rigid", first[0], ()):
+        return False
+    classifier = nf.rigid_types.get(ty)
+    if classifier is None:
+        return False
+    node = nf.nodes[classifier]
+    return node[0] == "Sort" and not node[1].may_zero
+
+
 def reduce_app(nf, fn, major):
     head, prefix = split(fn, nf)
-    if head[0] != "Rigid" or head[1] not in nf.raw.recursors:
+    if head[0] != "Rigid":
         return None
+    if head[1] in nf.raw.quotients:
+        from quotients import eliminate
+        redex = eliminate(nf, head, prefix, major)
+        return None if redex is None else (yield nf._apply(*redex))
+    if head[1] not in nf.raw.recursors:
+        return None
+    if head[1] in nf.raw.mutual:
+        from mutual import reduce_group
+        return (yield reduce_group(nf, head, prefix, major))
     spec, ctors = nf.raw.recursors[head[1]]
     p, n = spec["numParams"], spec["numIndices"]
     if not spec["hasLargeElim"] or len(prefix) != p + len(ctors) + 1 + n:
         return None
     family = nf.raw.name(spec["name"])
+    defer = False
+    if (nf.nodes[major][0] == "NatRun" and head[1] == ("Nat", "rec")
+            and family == ("Nat",) and p == n == 0 and len(ctors) == 2
+            and [c.name for c in ctors] == [("Nat", "zero"), ("Nat", "succ")]
+            and nf.raw.widths[ctors[0].name] == 0 and nf.raw.widths[ctors[1].name] == 1
+            and nf.raw.recursive_fields[ctors[1].name] == (0,)
+            and ctors[1].name not in nf.raw.function_fields):
+        from folds import history, branching
+        compact = history(nf, fn, major, prefix[1], prefix[2])
+        if compact is not None:
+            return compact
+        if (nf.allow_suspension and nf.need[fn] == nf.need[major] == 0
+                and branching(nf, nf.nodes[major][3], prefix[2])):
+            # A closed function-valued fold may be used only reflexively
+            # or under a branch that discards it. Retain the entire call.
+            return nf.suspend(fn, major)
+        # A complete descent takes at least two traversal frames per
+        # successor. Try any nonrecursive branch below before suspending.
+        defer = (nf.allow_suspension and nf.nodes[major][3] > 8192
+                 and nf.need[fn] == nf.need[major] == 0)
     h, data = split(major, nf)
     owner = nf.raw.constructors.get(h[1]) if h[0] == "Rigid" else None
     if owner and owner[0] == family:
@@ -74,7 +215,11 @@ def reduce_app(nf, fn, major):
             # The indices may coincide after substituting an open variable.
             # Leave the redex intact. Normal.edit replays applications after
             # substitution. A later failed conversion cannot establish falsity.
-            nf.budget.pending_k = True
+            # Ground constructor disjointness and a protected inner
+            # binder mismatch survive all later substitutions.
+            # In all other cases retain the original uncertainty guard.
+            if not any(distinct_data(nf, x, y) for x, y in zip(result[p:], prefix[-n:])):
+                nf.budget.pending_k = True
             return None
         idx, fields = 0, []
     elif spec["hasEta"]:
@@ -85,9 +230,22 @@ def reduce_app(nf, fn, major):
     require(len(fields) == nf.raw.widths[ctors[idx].name], "incomplete constructor")
     result = prefix[p+1+idx]
     for arg in fields:
-        result = nf.apply(result, arg)
+        result = yield nf._apply(result, arg)
     recursive = nf.raw.recursive_fields[ctors[idx].name]
-    if n and recursive:
+    if not n and len(recursive) == 1:
+        branch = nf.nodes[result]
+        if branch[0] == "Lam" and nf.need[branch[2]] == 0:
+            # This already-typed minor ignores its sole induction hypothesis.
+            return branch[2]
+        if branch[0] == "Lam" and not (nf.support[branch[2]] & 1):
+            # The IH is absent but the branch can still refer to outer
+            # binders. Remove its slot and lower all indices above it.
+            # The unknown-mask sentinel (-1) never enters this path.
+            return (yield nf._edit(branch[2], 0, -1))
+        if defer:
+            return nf.suspend(fn, major)
+    functional = nf.raw.function_fields.get(ctors[idx].name, {})
+    if (n or functional) and recursive:
         # Rebuild the recursive call at the field's indices. Reusing the
         # parent's indices would be wrong for e.g. a tail at length n-1.
         _, field_ty = nf.constant(ctors[idx].name, h[2])
@@ -100,15 +258,31 @@ def reduce_app(nf, fn, major):
         for j, value in enumerate(fields):
             domain, body = nf._function(field_ty)
             if j in recursive:
-                head_j, args = split(domain, nf)
+                width = functional.get(j, 0)
+                # Function-valued children are visited pointwise. Domains
+                # are those of the instantiated constructor field and so
+                # refer to the original parameters, fields and arguments.
+                domains = []
+                target = domain
+                for _ in range(width):
+                    arg_type, target = nf._function(target)
+                    domains.append(arg_type)
+                head_j, args = split(target, nf)
                 require(head_j[:2] == ("Rigid", family) and len(args) == p + n,
                         "noncanonical recursive domain")
-                call = common
+                call = nf.lift(common, width)
                 for index in args[p:]:
-                    call = nf.apply(call, index)
-                result = nf.apply(result, nf.apply(call, value))
+                    call = yield nf._apply(call, index)
+                child = nf.lift(value, width)
+                for slot in reversed(range(width)):
+                    child = yield nf._apply(child, nf.make("V", slot))
+                child = yield nf._apply(call, child)
+                for arg_type in reversed(domains):
+                    child = nf.make("Lam", arg_type, child)
+                result = yield nf._apply(result, child)
             field_ty = nf.instantiate(body, value)
     else:
         for j in recursive:
-            result = nf.apply(result, nf.apply(fn, fields[j]))
+            child = yield nf._apply(fn, fields[j])
+            result = yield nf._apply(result, child)
     return result

@@ -1,4 +1,4 @@
-# SprigPi
+# SprigPi 0.4.0
 
 SprigPi is an experimental, independent type checker for a fragment of
 Lean 4 with dependent functions and inductive declarations.
@@ -11,6 +11,19 @@ polymorphism exactly while keeping conversion simple enough to inspect.
 SprigPi splits universe parameters by whether they are zero, retains a
 symbolic unbounded variable for each positive parameter, and checks each
 region with an interned graph of normal forms.
+
+## What changed
+
+The checker can now replay a larger fragment of Lean exports, including
+some mutual and nested inductives, quotient operations, folds and closed
+string computations. It shares normal forms across compatible contexts
+and retains explicit limits on file size, term depth and work.
+[Implementation notes](DESIGN.md) describe the supported fragment,
+conversion guards and resource limits.
+
+An accepted export is relative to its declared axioms. SprigPi cannot
+check full Mathlib. Treat a decline as no decision, even if the checker
+has verified an initial portion of the file.
 
 ## Try it
 
@@ -29,7 +42,7 @@ works because the two numeral expressions reduce to the same term.
 SprigPi has no built-in arithmetic rule for these operations.
 
 ```text
-accept: 8 declarations, 8 regions, 1541 steps, peak 68 normal nodes per region
+accept: 8 declarations, 8 regions, 704 steps, peak 77 normal nodes per region
 ```
 
 To regenerate that file from [test_church.py](test_church.py), run
@@ -48,125 +61,45 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 | 1 | Rejected a signature, typing judgment or wire encoding |
 | 2 | Unsupported input, undecided conversion, or exceeded a limit |
 
-## Scope
+## Local evaluation
 
-**Version 0.3.0** checks dependent products, lambdas, applications, lets,
-transparent definitions, theorem proofs, opaque constants and safe axioms.
-Each assumption must have a well-formed type. Acceptance is relative to
-the declared axioms. It does not establish their consistency. Theorems
-require a statement in Prop. Definitions unfold during type checking.
-Theorems, axioms and opaque constants are rigid.
+On a single set of 466 labeled exports, 0.4.0 resolved **136** former
+declines. The 320 earlier decisions were unchanged. The in-process
+checker and a separate CLI invocation for each file agreed on all
+verdicts in both versions.
 
-For **3.2.0** exports the checker also handles a subset of single inductive
-families. Examples include enumerations, records with dependent fields,
-directly recursive constructors and a subset of indexed families with up to
-eight indices. Recursive calls specialize to the indices of each field.
-For an unresolved reflexive index, reduction stays suspended and can resume
-after substitution. A later rejection in that file falls back to a decline.
-
-Small natural literals (0 through 512) expand to zero and successor after
-checking the inductive signature and both constructor types. The checker
-never evaluates arithmetic by matching the name of an operation. The reader
-checks Unicode scalars and the wire encoding of byte literals. String and
-byte-array evaluation are unsupported.
-
-The checker can decline mutual and nested families, general indexed
-inductives, indirect recursion, quotients, noncanonical recursor signatures,
-unresolved conversions and files exceeding its resource limits. It cannot
-check the full Lean prelude or Mathlib. The 3.1.0 reader handles the core
-fragment without inductive blocks.
-
-The per-file limits are 30,000 rows, 4,000,000 bytes and 400,000 work ticks.
-Ticks account for core operations such as type synthesis,
-level evaluation, substitution, construction or comparison. A declaration
-has at most six universe parameters, a context at most 96 binders, and a
-region at most 65,536 normal nodes. Python's recursion limit also applies.
-
-## Design
-
-### Universes
-
-For `k` declared parameters, [levels.py](levels.py) partitions all assignments
-into `2^k` disjoint regions. For each parameter `uᵢ` a region fixes either
-`uᵢ = 0` or `uᵢ = 1 + xᵢ` with independent, arbitrary natural `xᵢ`.
-Each level in a region is the maximum of a constant floor and a set of
-terms `xᵢ + cᵢ`, where all present offsets are strictly positive.
-
-* Successor adds one to the floor and each present offset.
-* Maximum takes componentwise maxima.
-* `imax a b` is zero if `b` is identically zero, and is `max a b` otherwise.
-  In this representation any nonzero floor or present offset makes `b`
-  positive throughout the region.
-* A floor at most the largest offset is redundant and is erased. Distinct
-  surviving offsets can be distinguished by increasing their own variable
-  arbitrarily. The remaining floor, if present, can be observed at all-zero
-  slack. This gives a canonical representation within each region.
-
-For example, `imax (u + 1) v` is zero on the whole region `v = 0`. When
-`v = 1 + y` and `u = 1 + x`, the same expression becomes
-`max (x + 2) (y + 1)`. The checker validates all regions. Only the unit
-tests sample particular values.
-
-### Terms
-
-[stream.py](stream.py) checks a bounded input, resolves names as paths and retains a graph of raw
-expressions. [kernel.py](kernel.py) synthesizes a pair of normal forms
-for every expression, one for the term and one for its type. It checks both
-sides of applications and validates let annotations and assignments before
-substitution. The range of a product has universe `imax` applied to the
-domain and codomain universes.
-
-* Bound variables use de Bruijn indices. The type of a variable is lifted
-  from the context in which the binder was introduced.
-* Each normal node records the minimum number of ambient binders it needs.
-  Substitution skips a node when all its variables are bound inside it.
-* Crossing a binder increments the cutoff. Inserting an argument raises
-  its free indices by this cutoff. Higher indices drop by one when their
-  surrounding binder is removed.
-* Rebuilding an application contracts any newly exposed beta redex.
-  Definitions and let bindings reduce during synthesis.
-* Conversion compares typed arguments of neutral terms at their domains.
-  It checks functions on a fresh variable and erases distinctions between
-  proofs of the same proposition. A polymorphic declaration using proof
-  irrelevance is checked again with all universe regions represented at once.
-  This prevents a local proof shortcut in one region from justifying the
-  generic conversion on its own.
-
-Declaration names become available to subsequent declarations only after
-every universe region has passed. Caches for normal forms and type
-synthesis are local to one region. No decision depends on file names.
-
-### Inductive families
-
-[families.py](families.py) checks the type and constructor telescopes,
-uniform parameters, field universes and the shape of recursive occurrences.
-[flags.py](flags.py) checks that the requested 3.2.0 features are admissible.
-For instance, a structure with eta needs projections and must be nonrecursive.
-
-[recursor.py](recursor.py) reconstructs the expected motive, minor premises,
-major premise and reduction rules using absolute binder levels. A supplied
-rule never runs as code. [reductions.py](reductions.py) computes supported
-recursor applications and projections from validated constructor information.
-A block becomes available to later definitions only after validation.
-
-## Reproduction and limitations
-
-On the [public Arena archive](https://arena.lean-lang.org/lean-arena-tests.tar.gz)
-published alongside [this round](https://github.com/leanprover/lean-kernel-arena/actions/runs/50683987815),
-all three versions were run locally on the same 467 labeled inputs. Each row was
-checked against the expectations in the [published results](https://arena.lean-lang.org/results.json).
-The archive SHA-256 is
-`0b769475b9ac5f476cdaa9c699f1918207d9f1c197e97af5c76b4813560da9bc`.
-
-| Version | Valid accepted / 248 | Invalid rejected / 219 | Incorrect | Declined |
+| Version | Valid accepted / 248 | Invalid rejected / 218 | Wrong | Declined |
 | --- | ---: | ---: | ---: | ---: |
-| 0.1.1 | 40 | 23 | 0 | 404 |
-| 0.2.0 | 151 | 136 | 0 | 180 |
-| 0.3.0 | 160 | 160 | 0 | 147 |
+| [0.3.0](https://github.com/39-Null/sprigpi/tree/f26e8df0c15497c386acbdc43200e22e3910ee48) | 160 | 160 | 0 | 146 |
+| 0.4.0 | 240 | 216 | 0 | 10 |
 
-The archive omits ten large valid inputs and eleven cases without expected
-outcomes. These local counts are specific to that snapshot. They do not
-establish correctness on arbitrary inputs or report an official score.
+These figures describe a local run on the labeled files only.
+The [official leaderboard](https://arena.lean-lang.org/) evaluates its
+own pinned revision and includes additional inputs. The public test set
+has guided development, so the numbers do not estimate performance on
+unseen exports or prove soundness.
+
+Download the [public test archive](https://arena.lean-lang.org/lean-arena-tests.tar.gz)
+and run the following command from the repository root.
+
+```sh
+python3 -B arena_report.py --json lean-arena-tests.tar.gz
+```
+
+The report reads the archive in memory, one case at a time. Only the
+export bytes reach the checker. The harness scores `good/` and `bad/`
+cases separately and exits with status 1 on any incorrect decision.
+It expects ordinary NDJSON files of at most 32 MiB each, at most 10,000
+cases and at most 512 MiB of case data. Use trusted archives.
+
+The download changes over time. Compare `manifest_sha256` before
+comparing runs. It hashes the sequence of case paths in sorted order,
+each encoded as UTF-8 followed by a zero byte and the 32-byte SHA-256
+of that file. This ignores gzip timestamps and archive order.
+
+```text
+cc4a14598c31be1f284786b5eeef3f5083ae15a2bf01e90a952f22182640e179
+```
 
 ## Tests and provenance
 

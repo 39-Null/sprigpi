@@ -7,6 +7,13 @@ It neither installs new declarations nor reduces a user-supplied rule.
 from stream import Decline, Reject, array, fields, natural, ref, require
 
 
+class RuleBodyMismatch(Decline):
+    """All preceding binders match but this rule has a different body."""
+    def __init__(self, index):
+        super().__init__("noncanonical recursor reduction")
+        self.index = index
+
+
 def definite(condition, message):
     if not condition:
         raise Reject("recursor " + message)
@@ -14,7 +21,7 @@ def definite(condition, message):
 
 def universe_names(reader, row):
     names = tuple(reader.name(i) for i in array(row["levelParams"]))
-    require(len(names) <= 7 and all(names), "recursor universe scope")
+    require(len(names) <= 8 and all(names), "recursor universe scope")
     definite(len(set(names)) == len(names), "duplicate universe parameter")
     return names
 
@@ -27,7 +34,9 @@ class Graph:
     thus moves it under the motive and minors without capturing its parameters.
     Universe binders are represented by their positions, independently of names.
     """
-    def __init__(self, reader, family):
+    def __init__(self, reader, family, depth_limit=96):
+        require(96 <= depth_limit <= 256, "recursor depth allowance")
+        self.depth_limit = depth_limit
         self.reader = reader
         self.family = family
         self.nodes = []
@@ -75,7 +84,7 @@ class Graph:
 
     def read(self, index, scope, env=(), depth=0):
         self.tick()
-        require(depth <= 96, "recursor binder depth")
+        require(depth <= self.depth_limit, "recursor binder depth")
         key = index, scope, env, depth
         if key in self.memo:
             return self.memo[key]
@@ -123,7 +132,7 @@ class Graph:
 
     def telescope(self, index, count, scope, env=(), depth=0):
         """Read count domains, preserving references to previous binders."""
-        require(count + depth <= 96, "recursor telescope depth")
+        require(count + depth <= self.depth_limit, "recursor telescope depth")
         domains = []
         for _ in range(count):
             tag, *args = self.reader.exprs[ref(self.reader.exprs, index)]
@@ -151,15 +160,15 @@ def legacy_flags(reader, result, ctors):
     return True, True
 
 
-def validate_recursor(reader, spec, ctors, rec):
+def validate_recursor(reader, spec, ctors, rec, *, checked_fields=None, depth_limit=96):
     """Return None on a matching derivation. Reject clear contract violations only."""
     try:
-        _validate(reader, spec, array(ctors), rec)
+        _validate(reader, spec, array(ctors), rec, checked_fields, depth_limit)
     except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
         raise Decline("unsupported recursor encoding") from exc
 
 
-def _validate(reader, spec, ctors, rec):
+def _validate(reader, spec, ctors, rec, checked_fields, depth_limit):
     fields(rec, "name type all isUnsafe k levelParams numIndices numMinors numMotives numParams rules")
     require(rec["isUnsafe"] is False and type(rec["k"]) is bool, "unsafe or unknown recursor")
     indices = natural(spec["numIndices"])
@@ -177,7 +186,7 @@ def _validate(reader, spec, ctors, rec):
              and natural(rec["numMotives"]) == 1 and natural(rec["numMinors"]) == n,
              "arity mismatch")
 
-    g = Graph(reader, family)
+    g = Graph(reader, family, depth_limit)
     us, vs = universe_names(reader, spec), universe_names(reader, rec)
     params, result, variables = g.telescope(spec["type"], p, us)
     legacy = "hasLargeElim" not in spec
@@ -221,6 +230,28 @@ def _validate(reader, spec, ctors, rec):
         require(node == target, "indirect recursion or noncanonical family application")
         return tuple(reversed(rev))
 
+    def argument_hypothesis(source, j, count, scope, local, depth, fn, kind):
+        """Move the field's own telescope under an IH or a rule.
+
+        Variables of earlier constructor fields keep their absolute levels.
+        The new arguments are fresh at the site of the IH, not necessarily
+        where the field itself was declared. An indexed occurrence uses its
+        own shifted indices. No raw rule supplies a reduction algorithm.
+        """
+        if not count:
+            tail = g.read(source, scope, local[:p+j], depth)
+            domain, applied = (), local[p+j]
+        else:
+            domains, end, extended = g.telescope(source, count, scope, local[:p+j], depth)
+            require(not any(d in g.mentions for d in domains), "noncanonical recursive domain")
+            tail = g.read(end, scope, extended, depth + count)
+            domain = domains
+            applied = g.apply(local[p+j], *extended[p+j:])
+        # A checked unindexed occurrence may be hidden under a transparent
+        # type alias. Its normalized result and exact parameters were checked.
+        idx = () if checked_fields is not None and not indices else family_indices(tail)
+        return g.bind(kind, domain, g.apply(fn, *idx, applied))
+
     def major_telescope(depth):
         # The motive and the final target bind their own fresh copy of
         # the index before the major premise. Both copies share the parameters.
@@ -231,22 +262,134 @@ def _validate(reader, spec, ctors, rec):
     motive_ty = g.bind("forallE", major_telescope(p)[0], g.node("sort", elim))
     motive = g.var(p)
     prefix = [*params, motive_ty]
+
+    def restore_parameters(term, binder):
+        """Restore transparent wrappers only from checked family domains.
+
+        The family checker has inferred these domains in their dependent
+        contexts, including the universe of each identity application.
+        An exported recursor may omit one such identity at the root of
+        a shared parameter. Accept its exact argument, never an unchecked
+        wrapper on the recursor side. All other binders and the body are
+        retained verbatim. Absolute variable levels do not change.
+        """
+        if checked_fields is None or not p:
+            return term
+        cursor = term
+        changed = False
+        for domain in params:
+            g.tick()
+            node = g.nodes[cursor]
+            if node[0] != binder:
+                return term
+            supplied, cursor = node[1:]
+            if supplied == domain:
+                continue
+            wrapper = g.nodes[domain]
+            if wrapper[0] != "app" or wrapper[2] != supplied:
+                return term
+            head = g.nodes[wrapper[1]]
+            if (head[0] != "const" or head[1] not in reader.sort_identities
+                    or len(head[2]) != 1):
+                return term
+            changed = True
+        return g.bind(binder, params, cursor) if changed else term
+
+    def restore_field_domains(term, binder, fields=()):
+        """Restore only an erased outer binder from a typed constructor.
+
+        A checked transparent declaration of type (T : Sort u) -> T ->
+        Sort u with body (fun T _ => T) erases to its first argument.
+        The argument and the default in the *constructor* are already
+        checked, including their universe instances. Do not reduce anything
+        introduced on the recursor side. Traverse only the minor and field
+        binders of closed, unindexed data. Directly recursive families
+        require a ground nonrecursive payload. Preserve every motive,
+        induction hypothesis, constructor result, rule body and other binder.
+        """
+        closed = getattr(reader, "closed_defaults", {})
+        if (checked_fields is None or indices or (p and spec["isRec"])
+                or not (getattr(reader, "type_defaults", None) or closed)):
+            return term
+        if spec["isRec"] and (spec["levelParams"] or spec["isImpredicative"]
+                or any(any(slots.values()) for slots in checked_fields.values())):
+            return term
+
+        def direct(supplied, domain):
+            if supplied == domain:
+                return supplied
+            if spec["isRec"] and (domain in g.mentions or g.nodes[supplied][0] != "const"
+                    or g.nodes[supplied][2]):
+                return supplied
+            app = g.nodes[domain]
+            if app[0] != "app":
+                return supplied
+            first = g.nodes[app[1]]
+            if first[0] != "app" or first[2] != supplied:
+                return supplied
+            head = g.nodes[first[1]]
+            if (head[0] == "const" and ((not p and head[1] in reader.type_defaults)
+                    or (not spec["isRec"] and head[1] in closed))
+                    and len(head[2]) == 1):
+                return domain
+            return supplied
+
+        def minor(supplied, expected, count):
+            if supplied == expected:
+                return expected
+            left, right = supplied, expected
+            for _ in range(count):
+                g.tick()
+                a, b = g.nodes[left], g.nodes[right]
+                if (a[0] != "forallE" or b[0] != "forallE"
+                        or direct(a[1], b[1]) != b[1]):
+                    return supplied
+                left, right = a[2], b[2]
+            return expected if left == right else supplied
+
+        domains = []
+        cursor = term
+        for i, target_domain in enumerate([*prefix, *fields]):
+            g.tick()
+            part = g.nodes[cursor]
+            if part[0] != binder:
+                return term
+            domain, cursor = part[1:]
+            if i >= len(prefix):
+                domain = direct(domain, target_domain)
+            elif i > p:
+                domain = minor(domain, target_domain, constructors[i-p-1][3])
+            domains.append(domain)
+        return g.bind(binder, domains, cursor)
+
     constructors = []
     for i, ctor in enumerate(ctors):
         name = reader.name(ctor["name"])
         scope = universe_names(reader, ctor)
         require(len(scope) == len(us), "constructor universe arity")
         domains, body, locs = g.telescope(ctor["type"], p, scope)
-        require(domains == params, "noncanonical constructor parameters")
+        require(domains == params or checked_fields is not None,
+                "noncanonical constructor parameters")
         count = natural(ctor["numFields"])
         depth = len(prefix)
         fields_ty, end, local = g.telescope(body, count, scope, locs, depth)
         constructed = g.read(end, scope, local, depth + count)
         index_args = family_indices(constructed)
         recursive = [j for j, field in enumerate(fields_ty) if field in g.mentions]
-        constructors.append((name, scope, body, count, recursive))
-        args = local[p:]
-        ih = [g.apply(motive, *family_indices(fields_ty[j]), args[j]) for j in recursive]
+        shapes = ({j: 0 for j in recursive} if checked_fields is None
+                  else checked_fields[name])
+        require(set(recursive) == set(shapes), "computed recursive occurrence")
+        sources = {}
+        pos = body
+        for j in range(count):
+            _, src, pos = reader.exprs[pos]
+            if j in shapes:
+                sources[j] = (src, shapes[j])
+        constructors.append((name, scope, body, count, sources))
+        ih = []
+        for j, (src, width) in sources.items():
+            ih.append(argument_hypothesis(src, j, width, scope, local,
+                                          depth + count + len(ih), motive, "forallE"))
         made = g.apply(g.node("const", name, family_levels), *local)
         minor = g.bind("forallE", fields_ty + ih, g.apply(motive, *index_args, made))
         prefix.append(minor)
@@ -255,21 +398,37 @@ def _validate(reader, spec, ctors, rec):
     major = g.var(len(prefix) + indices)
     expected = g.bind("forallE", prefix + major_types, g.apply(motive, *index_args, major))
     actual = g.read(rec["type"], rec_scope)
+    if actual != expected:
+        actual = restore_parameters(actual, "forallE")
+    if actual != expected:
+        actual = restore_field_domains(actual, "forallE")
     require(actual == expected, "noncanonical recursor signature")
 
     # The rule for C_i binds the shared prefix and then C_i's fields.
-    # Each direct recursive field additionally supplies its induction result.
+    # A function field supplies an argument-indexed induction result.
     rec_fn = g.node("const", reader.name(rec["name"]), rec_levels)
     common = tuple(g.var(i) for i in range(len(prefix)))
     for i, rule in enumerate(rules):
         fields(rule, "ctor nfields rhs")
-        name, scope, body, count, recursive = constructors[i]
+        name, scope, body, count, sources = constructors[i]
         definite(reader.name(rule["ctor"]) == name, "rule constructor mismatch")
         definite(natural(rule["nfields"]) == count, "rule field arity")
         types, _, local = g.telescope(body, count, scope, variables, len(prefix))
         args = local[p:]
-        calls = [g.apply(rec_fn, *common, *family_indices(types[j]), args[j]) for j in recursive]
+        calls = [argument_hypothesis(src, j, width, scope, local, len(prefix) + count,
+                                     g.apply(rec_fn, *common), "lam")
+                 for j, (src, width) in sources.items()]
         rhs = g.apply(g.var(p + 1 + i), *args, *calls)
         expected = g.bind("lam", prefix + types, rhs)
         actual = g.read(rule["rhs"], rec_scope)
+        if actual != expected:
+            actual = restore_parameters(actual, "lam")
+        if actual != expected:
+            actual = restore_field_domains(actual, "lam", types)
+        if actual != expected and checked_fields is not None:
+            for _ in range(len(prefix) + count):
+                x, y = g.nodes[actual], g.nodes[expected]
+                require(x[:2] == y[:2] and x[0] == "lam", "noncanonical rule binder")
+                actual, expected = x[2], y[2]
+            raise RuleBodyMismatch(i)
         require(actual == expected, "noncanonical recursor reduction")
