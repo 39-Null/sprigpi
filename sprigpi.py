@@ -1,4 +1,4 @@
-"""SprigPi 0.7.0. Usage: python3 sprigpi.py [--explain] FILE.ndjson"""
+"""SprigPi, Arena release 0.2.1. Usage: python3 sprigpi.py [--explain] FILE.ndjson"""
 import sys
 
 from kernel import Budget, check

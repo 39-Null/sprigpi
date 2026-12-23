@@ -1,4 +1,4 @@
-# SprigPi 0.7.0
+# SprigPi · Arena release 0.2.1
 
 SprigPi is an experimental, independent type checker for a fragment of
 Lean 4 with dependent functions and inductive declarations.
@@ -12,8 +12,20 @@ For small declarations SprigPi splits each universe parameter into zero
 and positive cases. For larger declarations it works with maxima whose
 terms carry explicit conditions on the parameters.
 
+## Arena releases
+
+The Arena version counts submissions. This release follows
+[Arena 0.2.0](https://github.com/leanprover/lean-kernel-arena/pull/527)
+and includes the intervening development work through
+[0.7.0](https://github.com/39-Null/sprigpi/tree/6bbef6daf0757713756eadaca4cdb4bcea2057f1).
+The optional Rust indexer has its own package version.
+
 ## What changed
 
+- Replaying an earlier transparent definition in a value position can
+  defer rebuilding its type. Typed uses still check the full annotation.
+- Symbolic guards support wider universe declarations. Selected indexed,
+  mutual and nested families now have checked recursor rules.
 - Long open natural number folds can run iteratively.
 - A private replay can distinguish a stuck chain of eliminators from
   a constructor when checking an application.
@@ -67,14 +79,14 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 
 ## Local evaluation
 
-On the same 483 labeled files, 0.7.0 preserves all 477 prior decisions
-and rejects one more invalid input. Separate per-file CLI processes
-and in-process checking agreed on every verdict and diagnostic.
+Both Arena revisions were run against the same 483 labeled files.
+A separate CLI process per file agreed with the in-process checker
+on all verdicts. All 290 prior decisions were preserved.
 
-| Version | Valid accepted / 255 | Invalid rejected / 228 | Wrong | Declined |
+| Arena release | Valid accepted / 255 | Invalid rejected / 228 | Wrong | Declined |
 | --- | ---: | ---: | ---: | ---: |
-| [0.6.0](https://github.com/39-Null/sprigpi/tree/c64be57fd7954fca86aabf5f065d688b7f1cea17) | 250 | 227 | 0 | 6 |
-| 0.7.0 | 250 | 228 | 0 | 5 |
+| [0.2.0](https://github.com/39-Null/sprigpi/tree/615aa033f76b9816c990f8c705f3c7f24ac5417a) | 151 | 139 | 0 | 193 |
+| 0.2.1 | 250 | 228 | 0 | 5 |
 
 Two computations exhausted the work budget, two exhausted the normal
 term budget and one projection comparison remained unresolved.

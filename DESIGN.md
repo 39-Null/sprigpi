@@ -473,3 +473,19 @@ on stderr describes the stopping point. Use `--limit N` for an explicit
 budget. Tracing ends at the first semantic stop and omits the checker's
 remaining wire scan. A returned row may be quarantined. Never use the
 trace as an Arena verdict.
+
+## Value-only replay
+
+While replaying the checked syntax of an earlier transparent definition,
+a use of another checked definition may need only its value. Once 256
+declarations have been installed, the adaptive path substitutes the exact
+universe arguments into that body without first normalizing its annotation.
+The result belongs to the replay cache only. A later typed use goes through
+the usual constant lookup and reconstructs the annotation. Arity mismatches,
+opaque constants, private opacity and string trials, explicit work limits
+and strict checking keep their original paths.
+
+On the Init and Std exports described in [index/README.md](index/README.md),
+the 4,000,000 tick ceiling allowed 2,184 and 2,222 declarations respectively,
+up from 2,176 and 2,211 in development snapshot 0.7.0. Both runs still
+stopped at the work limit. These counts measure prefix progress only.

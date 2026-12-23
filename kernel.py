@@ -1151,6 +1151,18 @@ class Pass:
                         and decl.tag == "thm" and len(levels) == len(decl.params)
                         and (name, levels) not in self.constants):
                     value = nf.make("Rigid", name, levels)
+                elif (self.budget.adaptive and self.budget.declarations >= 256
+                      and nf.allow_suspension and decl is not None
+                      and decl.tag == "def" and len(levels) == len(decl.params)
+                      and (name, levels) not in self.constants
+                      and name not in self.raw.replay_identities
+                      and not (self.keep_maps or self.keep_data or self.expand_strings)):
+                    # A previous declaration has already checked this type
+                    # and body. A replay in a value position only needs the
+                    # body, under precisely this universe substitution.
+                    # No typed result or constant entry is published.
+                    scope = tuple(zip(decl.params, levels))
+                    value = yield self._replay(decl.value, scope)
                 else:
                     value, _ = self.constant(name, levels)
             case ("proj", name, i, src):

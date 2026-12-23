@@ -53,5 +53,5 @@ Std   8eb5251da0805458e36a54e08f2f44404dbe969809aa1dee4bdb1029c7bd1b59
 ```
 
 With the default work budget the separate Python semantic pass installed
-2,176 declarations for Init and 2,211 for Std before stopping. Neither
+2,184 declarations for Init and 2,222 for Std before stopping. Neither
 file was verified to completion. Full Mathlib has not been tested.
