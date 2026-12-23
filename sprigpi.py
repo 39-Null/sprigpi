@@ -1,4 +1,4 @@
-"""SprigPi 0.4.0. Usage: python3 sprigpi.py [--explain] FILE.ndjson"""
+"""SprigPi 0.5.0. Usage: python3 sprigpi.py [--explain] FILE.ndjson"""
 import sys
 
 from kernel import Budget, check

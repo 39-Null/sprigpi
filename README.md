@@ -1,4 +1,4 @@
-# SprigPi 0.4.0
+# SprigPi 0.5.0
 
 SprigPi is an experimental, independent type checker for a fragment of
 Lean 4 with dependent functions and inductive declarations.
@@ -14,10 +14,11 @@ region with an interned graph of normal forms.
 
 ## What changed
 
-The checker can now replay a larger fragment of Lean exports, including
-some mutual and nested inductives, quotient operations, folds and closed
-string computations. It shares normal forms across compatible contexts
-and retains explicit limits on file size, term depth and work.
+A transparent polymorphic function that reduces to the identity can
+be reused after checking its type and body. This saves work when a
+long chain of applications would otherwise repeat the same reduction.
+New bounded checks cover some finite computations and distinguish
+certain unequal constructor results when ordinary conversion stalls.
 [Implementation notes](DESIGN.md) describe the supported fragment,
 conversion guards and resource limits.
 
@@ -63,15 +64,15 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 
 ## Local evaluation
 
-On a single set of 466 labeled exports, 0.4.0 resolved **136** former
-declines. The 320 earlier decisions were unchanged. The in-process
-checker and a separate CLI invocation for each file agreed on all
-verdicts in both versions.
+On the same 482 labeled exports, 0.5.0 decided ten cases that 0.4.0
+had left open. Five were valid and five were invalid. All 463 earlier
+decisions were unchanged. For both versions, the in-process checker and
+a separate CLI process per file agreed on every decision.
 
-| Version | Valid accepted / 248 | Invalid rejected / 218 | Wrong | Declined |
+| Version | Valid accepted / 254 | Invalid rejected / 228 | Wrong | Declined |
 | --- | ---: | ---: | ---: | ---: |
-| [0.3.0](https://github.com/39-Null/sprigpi/tree/f26e8df0c15497c386acbdc43200e22e3910ee48) | 160 | 160 | 0 | 146 |
-| 0.4.0 | 240 | 216 | 0 | 10 |
+| [0.4.0](https://github.com/39-Null/sprigpi/tree/1d12743a9cf057e1c7cd80fedd81035d0dc7d90b) | 242 | 221 | 0 | 19 |
+| 0.5.0 | 247 | 226 | 0 | 9 |
 
 These figures describe a local run on the labeled files only.
 The [official leaderboard](https://arena.lean-lang.org/) evaluates its
@@ -98,7 +99,7 @@ each encoded as UTF-8 followed by a zero byte and the 32-byte SHA-256
 of that file. This ignores gzip timestamps and archive order.
 
 ```text
-cc4a14598c31be1f284786b5eeef3f5083ae15a2bf01e90a952f22182640e179
+b964a4aa5e6d7705c70bf40d2208e07a0e41153e9df85cec363d1f2c25759d4a
 ```
 
 ## Tests and provenance

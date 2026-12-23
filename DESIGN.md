@@ -59,6 +59,32 @@ The key always retains the universe assignment. Open expressions preserve
 their entire dependent context. Constants are cached only after checking
 their instantiation under the corresponding symbolic assignment.
 
+## Reusing a checked identity
+
+Consider a transparent definition of type `Sort u → Sort u` whose body
+returns its argument through several lambda applications. After checking
+the declaration, a bounded walk tries to recover just that argument.
+It stores each argument with its own environment. Under the outer
+lambda one distinguished slot represents the original argument. The
+walk must reach it with no arguments left on the stack. Every step
+counts against the file budget. If the walk is inconclusive, later uses
+still have to unfold the definition in the usual way.
+
+## Finite computations and failed conversions
+
+[finite.py](finite.py) checks whether a callback gives a uniform result
+on a finite over-approximation of its inputs. [finite_table.py](finite_table.py)
+checks reductions for list-backed operations. Both derive the relevant
+equations from the input declarations. Function names alone give no
+information about their behavior.
+
+When a conversion stalls, two different blocked expressions may still
+reduce to the same value. [circuit.py](circuit.py) separates the typing
+checks from the search for distinct data heads. [branches.py](branches.py)
+looks for a difference in the first field after a sequence of list
+updates. These checks can refute specific reflexivity claims. Failure to
+find a witness leaves the claim undecided.
+
 ## Evaluation on demand
 
 When checking an ordinary declaration body, the checker can synthesize

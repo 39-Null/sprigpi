@@ -291,6 +291,7 @@ class Reader:
         self.function_fields = {}
         self.mutual = {}
         self.sort_identities = set()
+        self.replay_identities = {}
         self.type_defaults = set()
         self.quotients = set()
 

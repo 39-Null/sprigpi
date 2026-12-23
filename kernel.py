@@ -1046,6 +1046,7 @@ class Pass:
         self.inferred_types = {}
         self.replayed = {}
         self.retry_lets = False
+        self.prove_apart = False
         self.expand_strings = False
         self.verified_strings = None
         self.keep_maps = self.saw_map = self.keep_data = False
@@ -1330,7 +1331,13 @@ class Pass:
             (self.keep_maps and self._map_type(annotation))
             or (self.keep_data and self._data_or_iterator(decl))))
         if decl.tag == "def" and not withhold:
-            if self.nf.allow_suspension:
+            if (self.nf.allow_suspension
+                    and self.raw.replay_identities.get(name) == len(us)):
+                # Exact Pi (Sort u) (Sort u) signature, instantiated at the
+                # requested levels above. Only the bound variable survives.
+                domain = self.nf.nodes[annotation][1]
+                value = self.nf.make("Lam", domain, self.nf.make("V", 0))
+            elif self.nf.allow_suspension:
                 value = _drive(self._replay(decl.value, scope))
             else:
                 value, _ = self.infer(decl.value, scope)
@@ -1732,6 +1739,9 @@ class Pass:
                     value = nf.make("Lam", d, b)
                     ty = nf.make("Pi", d, bty)
                 else:
+                    if self.prove_apart and nf.nodes[bty][0] != "Sort":
+                        from apart import certify
+                        certify(self, bty, None, _extend(ctx, (d, None)))
                     v = nf.sort(bty)
                     value = nf.make("Pi", d, b)
                     ty = nf.make("Sort", u.imax(v))
@@ -1888,6 +1898,9 @@ class Pass:
                         arg_ty = yield self._replay(prior.annotation, tuple(zip(prior.params, us)))
                     else:
                         arg_ty = yield self._type_only(arg, env, ctx)
+                if self.prove_apart and domain != arg_ty:
+                    from apart import certify
+                    certify(self, domain, arg_ty, ctx)
                 nf.equal_types(domain, arg_ty, ctx)
                 window.append(value)
                 ty = pi[2]
@@ -1955,7 +1968,7 @@ class Pass:
     def check(self, decl, values):
         # Only ordinary declaration checking permits suspended computation.
         # Constructor and family checks require their original strictness.
-        self.nf.allow_suspension = True
+        self.nf.allow_suspension = not self.prove_apart
         clean = not (self.budget.pending_k or self.budget.pending_application)
         env = tuple(zip(decl.params, values))
         target, target_type = self.infer(decl.annotation, env)
@@ -1987,9 +2000,54 @@ class Pass:
             from folds import positive_index
             if positive_index(self, target, inferred):
                 raise _PositiveIndex
+        if self.prove_apart and target != inferred:
+            from apart import certify
+            certify(self, target, inferred, ())
         self.nf.equal_types(target, inferred)
         if decl.tag == "def" and not decl.params and self._map_type(target):
             self.saw_map = True
+
+
+def _replay_identity(reader, decl, budget):
+    """Prove a checked transparent sort endomorphism beta-reduces to id.
+
+    Work on raw syntax. Under the outer lambda the only free slot is
+    represented by None. Closures retain the environment of the argument,
+    so traversing extra binders cannot capture its free variable. Any
+    inconclusive step falls back to ordinary replay. This test never
+    discharges an original type check or establishes recursor metadata.
+    """
+    if decl.tag != 'def' or not decl.params:
+        return False
+    syntax = reader.exprs
+    rhs = syntax[decl.value]
+    if (rhs[0] != 'lam' or syntax[rhs[1]][0] != 'sort'
+            or syntax[decl.annotation] != ('forallE', rhs[1], rhs[1])):
+        return False
+    expr, env = rhs[2], (None,)
+    args = []
+    for _ in range(64):
+        budget.tick()
+        match syntax[expr]:
+            case ('app', fn, x):
+                args.append((x, env))
+                expr = fn
+            case ('lam', _, body) if args:
+                expr, env = body, (args.pop(),) + env
+            case ('letE', _, value, body):
+                expr, env = body, ((value, env),) + env
+            case ('bvar', i) if 0 <= i < len(env):
+                closure = env[i]
+                if closure is None:
+                    return not args
+                expr, env = closure
+            case ('const', name, us) if args:
+                if reader.replay_identities.get(name) != len(us):
+                    return False
+                expr, env = args.pop()
+            case _:
+                return False
+    return False
 
 
 class PassCache:
@@ -2040,6 +2098,19 @@ class PassCache:
         budget.saw_short_string = budget.saw_closed_list = False
         try:
             return self._ordinary(reader, known, budget, zero, decl, values)
+        except Reject:
+            # A failed ordinary conversion with an unresolved K reduction
+            # is inconclusive. An isolated, strict ground replay may instead
+            # produce an independent certificate of distinct indices.
+            if (not any(inherited) and budget.pending_k and not budget.pending_application
+                    and not budget.abstracted and decl is not None and decl.tag == "thm"
+                    and not decl.params and not values and zero == Level(0, ())):
+                from apart import replay
+                trial = Pass(reader, known, budget, zero)
+                if replay(trial, decl):
+                    budget.pending_k, budget.pending_application = inherited
+                    raise Reject("certified disjoint data at a reflexive eliminator") from None
+            raise
         except _PositiveIndex:
             budget.pending_k, budget.pending_application = inherited
             raise Reject("positive natural index differs from zero") from None
@@ -2127,7 +2198,10 @@ class PassCache:
         try:
             fresh.check(decl, values)
         except _NormalLimit:
-            if not ground or preflight:
+            finite = (budget.adaptive and decl.tag == "def" and not decl.params
+                      and ("Nat","decidableForallFin") in known and not any(guards)
+                      and not budget.abstracted)
+            if (not ground or preflight) and not finite:
                 raise
             budget.peak_nodes = max(budget.peak_nodes, len(fresh.nf.nodes))
             fresh.nf.constant = None
@@ -2136,8 +2210,20 @@ class PassCache:
             return fresh
         # Let the failed traceback go before constructing another arena.
         del fresh
+        if finite:
+            from finite import retry
+            decision = retry(reader,known,budget,zero,decl,values)
+            if decision is not None:
+                return decision
+            raise _NormalLimit("normal term budget")
         trial = self._data_trial(reader, known, budget, zero, decl, values)
         if trial is None:
+            from circuit import different_heads
+            if different_heads(reader, known, budget, zero, decl):
+                raise Reject("incompatible blocked data heads")
+            from branches import different_front
+            if different_front(reader, known, budget, zero, decl):
+                raise Reject("incompatible first elements")
             raise _NormalLimit("normal term budget")
         return trial
 
@@ -2339,6 +2425,9 @@ def _check_declarations(reader, rows, budget):
         if decl.tag.startswith("quot:"):
             cache.clear()
             reader.quotients.add(decl.name)
+        if (not budget.pending_k and not budget.pending_application
+                and not budget.abstracted and _replay_identity(reader, decl, budget)):
+            reader.replay_identities[decl.name] = len(decl.params)
         known[decl.name] = decl
         budget.pending_k = inherited_guard
         budget.pending_application = inherited_application
