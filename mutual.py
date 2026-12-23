@@ -550,6 +550,10 @@ def check_nested(reader, group, known, budget, run, family, ctors, recs):
                     container, outer_name = d, head[1]
                 require(d == container, "multiple nested containers")
                 calls.append((j, 1))
+            elif node[0] == "forallE":
+                from dependent_nested import validate
+                return validate(reader, group, known, budget, run, family, ctors, recs,
+                                entries, rec_names)
             else:
                 require(node[0] in ("sort", "const"), "computed nested component")
         domains[ctor.name] = ds
@@ -668,7 +672,18 @@ def reduce_group(nf, head, prefix, major):
         else:
             # Reconstruct fun x : D => rec prefix (f x). Weaken both
             # the prefix and the field under x, even for open majors.
-            d, _ = nf.constant(domain, ())
+            if domain == "dependent":
+                # Replay the checked constructor telescope with the actual
+                # preceding arguments. This recovers P xs without referring
+                # to any variable in the graph used to certify the rule.
+                _, ty = nf.constant(ctor[1], ctor[2])
+                for field in data[:index]:
+                    _, rest = nf._function(ty)
+                    ty = nf.instantiate(rest, field)
+                fn, _ = nf._function(ty)
+                d, _ = nf._function(fn)
+            else:
+                d, _ = nf.constant(domain, ())
             lifted = nf.lift(data[index], 1)
             value = yield nf._apply(lifted, nf.make("V", 0))
             body = yield nf._apply(nf.lift(child, 1), value)

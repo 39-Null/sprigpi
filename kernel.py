@@ -171,6 +171,7 @@ class Normal:
         self.unit_types = {}
         self.proof_step = False
         self.allow_suspension = False
+        self.scalar_retry = False
         self.active_beta = set()
         self.literal_pass = None
         self.raw = None
@@ -1187,6 +1188,11 @@ class Pass:
                 out = yield self._replay(body, env)
                 value = nf.make("Pi" if binder == "forallE" else "Lam", domain, out)
             case ("letE", _, rhs, body):
+                if self._deep_lets(expr):
+                    value, _ = yield self._closed_lets(expr, env)
+                    if len(self.replayed) < 32768:
+                        self.replayed[key] = value
+                    return value
                 x = yield self._replay(rhs, env)
                 out = yield self._replay(body, env)
                 value = nf.instantiate(out, x)
@@ -1759,6 +1765,50 @@ class Pass:
         self.typed[key] = value, ty
         return value, ty
 
+    def _deep_lets(self, expr):
+        # Restrict the fast path to closed, straight-line telescopes.
+        # Short telescopes keep their ordinary lazy evaluation order.
+        if self.raw.widths_expr[expr]:
+            return False
+        for _ in range(128):
+            self.budget.tick()
+            node = self.raw.exprs[expr]
+            if node[0] != "letE":
+                return False
+            expr = node[3]
+        return True
+
+    def _closed_lets(self, expr, env):
+        """Evaluate checked assignments left to right in their own prefix.
+
+        Once the last closed slot is a fixed point of an identical
+        one-variable assignment, subsequent copies have the same typing
+        derivation by weakening. Each still adds one logical binder.
+        """
+        nf = self.nf
+        ctx = ()
+        previous = None
+        fixed = False
+        while (node := self.raw.exprs[expr])[0] == "letE":
+            self.budget.tick()
+            if len(ctx.runs if isinstance(ctx, _Runs) else ctx) > self.context_limit:
+                raise _ContextLimit("binder depth")
+            _, annotation, rhs, expr = node
+            if not fixed or previous != (annotation, rhs):
+                d, dty = yield self._infer(annotation, env, ctx)
+                nf.sort(dty)
+                x, xty = yield self._infer(rhs, env, ctx)
+                nf.equal_types(d, xty, ctx)
+                require(not (nf.need[d] or nf.need[x]), "open let assignment")
+                fixed = (bool(ctx) and ctx[-1] == (d, x)
+                         and self.raw.widths_expr[annotation] <= 1
+                         and self.raw.widths_expr[rhs] <= 1)
+                previous = annotation, rhs
+            ctx = _extend(ctx, (d, x))
+        result, ty = yield self._infer(expr, env, ctx)
+        require(not (nf.need[result] or nf.need[ty]), "open let result")
+        return result, ty
+
     def _long_uniform_let(self, expr, annotation):
         if self.raw.widths_expr[annotation]:
             return False
@@ -1795,6 +1845,9 @@ class Pass:
             nf.sort(dty)
             bty = yield self._type_only(form[2], env, _extend(ctx, (d, None)))
             ty = nf.make("Pi", d, bty)
+        elif form[0] == "letE" and not ctx and self._deep_lets(expr):
+            value, ty = yield self._closed_lets(expr, env)
+            self.typed[key] = value, ty
         elif form[0] == "letE":
             # A let introduces a checked local assignment. Only its
             # resulting type escapes when the caller requests no value.
@@ -2088,6 +2141,37 @@ class PassCache:
             trial.nf.constant = None
 
     def checked(self, reader, known, budget, zero, decl, values):
+        """Preserve the first pass, including its negative certificates."""
+        guarded = budget.pending_k or budget.pending_application or budget.abstracted
+        budget.saw_delayed_projection = False
+        try:
+            return self._without_scalar(reader, known, budget, zero, decl, values)
+        except (Decline, Reject):
+            # With a suspended application even a Reject is inconclusive.
+            # Only try to establish a positive result, in a private pass.
+            if (guarded or not budget.saw_delayed_projection
+                    or not budget.pending_application or budget.pending_k
+                    or budget.abstracted or decl is None or decl.params
+                    or decl.tag not in ("def", "thm", "opaque")
+                    or budget.steps >= budget.limit):
+                raise
+            trial = Pass(reader, known, budget, zero)
+            trial.nf.scalar_retry = True
+            saved = budget.delays
+            try:
+                trial.check(decl, values)
+                return trial
+            except (Decline, Reject, RecursionError):
+                budget.pending_k = False
+                budget.pending_application = True
+                budget.delays = saved
+                budget.abstracted = False
+            finally:
+                budget.peak_nodes = max(budget.peak_nodes, len(trial.nf.nodes))
+                trial.nf.constant = None
+            raise
+
+    def _without_scalar(self, reader, known, budget, zero, decl, values):
         """Retry after a short string literal or closed list builder.
 
         A failed expansion never implies rejection. Only a positive
@@ -2355,7 +2439,22 @@ def _check_declarations(reader, rows, budget):
                 raise Reject("quotient name already reserved")
         proof_step = False
         covered = False
-        if 1 <= len(decl.params) <= 8:
+        if len(decl.params) > 8:
+            # A single derivation valid for all assignments is sufficient.
+            # Never fall back to allocating a 2**width partition. A failed
+            # uniform proof does not certify a failure in any one region.
+            from guarded import symbolic
+            zero, values = symbolic(len(decl.params), budget)
+            uniform = Pass(reader, known, budget, zero)
+            try:
+                uniform.check(decl, values)
+            except Reject as exc:
+                raise Decline("inconclusive wide universe check") from exc
+            budget.regions += 1
+            budget.peak_nodes = max(budget.peak_nodes, len(uniform.nf.nodes))
+            del uniform
+            covered = True
+        elif decl.params:
             # A single successful derivation using all zero/positive cases
             # at once implies each of its projections. A mismatch here
             # does not imply a mismatch in an individual region.

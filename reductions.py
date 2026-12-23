@@ -20,6 +20,13 @@ def project(nf, name, index, term):
             nf.budget.tick()
             term = nf.nodes[term][1]
         return nf.nodes[term][2]
+    if nf.nodes[term][0] == "Deferred" and nf.allow_suspension and index == 0:
+        nf.budget.saw_delayed_projection = True
+        if nf.scalar_retry:
+            from folds import fixed_projection
+            result = fixed_projection(nf, ("Proj", name, index, term))
+            if result is not None:
+                return result
     return nf.make("Proj", name, index, term)
 
 

@@ -12,7 +12,7 @@ from test_literals_indices import numbers
 from test_recursor import Block, app, bind, lam, pi, translate
 
 
-def paired_numbers():
+def paired_numbers(*, scalar=False):
     nat, t, z, s = numbers()
     e = install(nat)
     # A nondependent pair, deliberately unrelated to any prelude record.
@@ -27,7 +27,7 @@ def paired_numbers():
                   hasProjections=True, hasEta=True)
     b.rec.update(name=b.rec_name, all=[b.name], levelParams=[b.motive])
     f = e.const(b.name)
-    domains = [("map", pi("arg", t, t)), ("index", t)]
+    domains = [("map", t if scalar else pi("arg", t, t)), ("index", t)]
     mk = e.const(b.constructor("new", [], domains, f))
     prefix = [("P", pi("obj", f, b.out)),
               ("k", bind(domains, app("P", app(mk, "map", "index"))))]

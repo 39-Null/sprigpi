@@ -333,10 +333,12 @@ def expand_projection(nf, term, other=None):
     return value if arg is None else nf.apply(value, arg)
 
 
-def fixed_projection(nf, node, arg):
+def fixed_projection(nf, node, arg=None):
     """Evaluate a deferred projection only at a certified fixed point.
 
-    The first field of the checked record must start at the identity on
+    With no argument, the first field must start at a numeral and
+    evolve by a fixed expression using only that same field. Otherwise
+    the first field of the checked record must start at the identity on
     Nat. The step constructs the same record. Its updated function is
     either F_k(G(x)) or G(F_k(x)), with G independent of k and with
     exactly the same argument at every use of F_k in the second shape.
@@ -345,7 +347,7 @@ def fixed_projection(nf, node, arg):
     """
     _, name, field, delayed = node
     _, fn, major = nf.nodes[delayed]
-    if (field or not nf.budget.pending_application or nf.need[arg] or
+    if (field or not nf.budget.pending_application or (arg is not None and nf.need[arg]) or
             nf.nodes[major][0] != "NatRun" or nf.need[major] or nf.need[fn]):
         return None
     _, succ, zero, count = nf.nodes[major]
@@ -357,7 +359,7 @@ def fixed_projection(nf, node, arg):
         entry = nf.nodes[term]
         return term == zero or entry[:3] == ("NatRun", succ, zero)
 
-    if not numeral(arg):
+    if arg is not None and not numeral(arg):
         return None
     head, args = split(fn, nf)
     if head[:2] != ("Rigid", ("Nat", "rec")) or len(args) != 3:
@@ -386,6 +388,16 @@ def fixed_projection(nf, node, arg):
     if (len(ctors) != 1 or not spec["hasProjections"] or not size or
             len(init) != p + size or len(fields) != p + size):
         return None
+    if arg is None:
+        # The remaining components of a history can depend on its
+        # length. Only the chosen field has to stabilize. Certify that
+        # its recurrence does not read the index or any other component.
+        if not numeral(init[p]) or nf.need[fields[p]] > 1:
+            return None
+        outer = pointwise_body(nf, name, fields[p], scalar=True)
+        if outer is None:
+            return None
+        return _fixed_numeral(nf, outer, init[p], numeral, 4)
     seed, update = nf.nodes[init[p]], nf.nodes[fields[p]]
     if (seed[0] != "Lam" or update[:2] != seed[:2]
             or nf.nodes[seed[1]] != ("Rigid", ("Nat",), ())
@@ -401,8 +413,11 @@ def fixed_projection(nf, node, arg):
     outer = pointwise_body(nf, name, update[2])
     if outer is None:
         return None
-    value = arg
-    for _ in range(16):
+    return _fixed_numeral(nf, outer, arg, numeral)
+
+
+def _fixed_numeral(nf, outer, value, numeral, limit=16):
+    for _ in range(limit):
         nf.budget.tick()
         nxt = nf.instantiate(outer, value)
         if nxt == value:
@@ -413,8 +428,8 @@ def fixed_projection(nf, node, arg):
     return None
 
 
-def pointwise_body(nf, name, term):
-    """Abstract only (previous.0 x), checking every free occurrence.
+def pointwise_body(nf, name, term, *, scalar=False):
+    """Abstract previous.0 (scalar) or previous.0 x (pointwise).
 
     At inner depth d, x and previous have de Bruijn indices d and d+1.
     The output keeps local binders, replacing that whole application by
@@ -432,7 +447,9 @@ def pointwise_body(nf, name, term):
         if depth > 96 or len(memo) >= 8192:
             return None
         tag, *parts = nf.nodes[node]
-        if (tag == "App" and nf.nodes[parts[1]] == ("V", depth)
+        if scalar and tag == "Proj" and parts == [name, 0, nf.make("V", depth)]:
+            out = parts[2]
+        elif (not scalar and tag == "App" and nf.nodes[parts[1]] == ("V", depth)
                 and nf.nodes[parts[0]] == ("Proj", name, 0, nf.make("V", depth + 1))):
             out = parts[1]
         else:

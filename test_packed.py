@@ -225,7 +225,7 @@ class Packed(unittest.TestCase):
                 self.assertEqual(code,int(wrong is not None),msg)
                 with patch.object(PassCache,"keep",lambda *args: None):
                     self.assertEqual(decide(BytesIO(raw))[0],code)
-        self.assertEqual(decide(BytesIO(single_lane(9).bytes()))[0],2)
+        self.assertEqual(decide(BytesIO(single_lane(9).bytes()))[0],0)
 
     def test_possible_prop_and_family_flags(self):
         for width in range(4,9):

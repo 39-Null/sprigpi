@@ -422,7 +422,7 @@ class Reader:
         require(name, "anonymous declaration")
         group = tuple(self.name(i) for i in array(obj.get("all", [])))
         params = tuple(self.name(i) for i in array(obj["levelParams"]))
-        require(len(params) <= 8 and all(params), "universe binder limit or anonymous binder")
+        require(len(params) <= 128 and all(params), "universe binder limit or anonymous binder")
         if len(set(params)) != len(params):
             raise Reject("duplicate universe binder")
         if len(group) > 1:

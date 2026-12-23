@@ -124,8 +124,15 @@ class PositiveTests(TestCase):
         self.assertEqual(decide(BytesIO(generate(10**50,alter="extra_guard")))[0],2)
 
     def test_changed_step(self):
-        for mode in ("initial","identity","input","counter"):
-            self.assertEqual(decide(BytesIO(generate(10**50,alter=mode)))[0],2)
+        for mode in ("initial", "input", "counter"):
+            self.assertEqual(decide(BytesIO(generate(10**50, alter=mode)))[0], 2)
+        # With the identity update, iterating it on zero gives zero.
+        # Ordinary reduction agrees at small n. The projected fixed
+        # point supplies the missing derivation at large n.
+        for n in (1, 2, 3, 10**50):
+            self.assertEqual(decide(BytesIO(generate(n, alter="identity")))[0], 0)
+        with patch("folds.fixed_projection", return_value=None):
+            self.assertEqual(decide(BytesIO(generate(10**50, alter="identity")))[0], 2)
 
     def test_small_plain(self):
         for n in (0,1,2):

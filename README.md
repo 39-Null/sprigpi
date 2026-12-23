@@ -1,4 +1,4 @@
-# SprigPi 0.5.0
+# SprigPi 0.6.0
 
 SprigPi is an experimental, independent type checker for a fragment of
 Lean 4 with dependent functions and inductive declarations.
@@ -8,17 +8,20 @@ and has no formal correctness proof.
 
 The main design question is whether a tiny checker can handle universe
 polymorphism exactly while keeping conversion simple enough to inspect.
-SprigPi splits universe parameters by whether they are zero, retains a
-symbolic unbounded variable for each positive parameter, and checks each
-region with an interned graph of normal forms.
+For small declarations SprigPi splits each universe parameter into zero
+and positive cases. For larger declarations it works with maxima whose
+terms carry explicit conditions on the parameters.
 
 ## What changed
 
-A transparent polymorphic function that reduces to the identity can
-be reused after checking its type and body. This saves work when a
-long chain of applications would otherwise repeat the same reduction.
-New bounded checks cover some finite computations and distinguish
-certain unequal constructor results when ordinary conversion stalls.
+- Ordinary declarations can have up to 128 universe parameters.
+- Long chains of local definitions can reuse a checked assignment
+  while keeping the original binder indices.
+- A nested recursive field can be a function whose input type depends
+  on earlier constructor fields.
+- Some large natural-number computations stop early once the projected
+  result has been proved stable.
+
 [Implementation notes](DESIGN.md) describe the supported fragment,
 conversion guards and resource limits.
 
@@ -64,15 +67,19 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 
 ## Local evaluation
 
-On the same 482 labeled exports, 0.5.0 decided ten cases that 0.4.0
-had left open. Five were valid and five were invalid. All 463 earlier
-decisions were unchanged. For both versions, the in-process checker and
-a separate CLI process per file agreed on every decision.
+On the same 483 labeled files, 0.6.0 decided four cases left open
+by 0.5.0. Three were valid and one was invalid. All 473 earlier
+decisions were preserved. For both versions a separate CLI process
+per file agreed with the in-process checker on every verdict.
 
-| Version | Valid accepted / 254 | Invalid rejected / 228 | Wrong | Declined |
+| Version | Valid accepted / 255 | Invalid rejected / 228 | Wrong | Declined |
 | --- | ---: | ---: | ---: | ---: |
-| [0.4.0](https://github.com/39-Null/sprigpi/tree/1d12743a9cf057e1c7cd80fedd81035d0dc7d90b) | 242 | 221 | 0 | 19 |
-| 0.5.0 | 247 | 226 | 0 | 9 |
+| [0.5.0](https://github.com/39-Null/sprigpi/tree/cc789d99cf5075aaf0c07ca2eb61e9a213ac9e88) | 247 | 226 | 0 | 10 |
+| 0.6.0 | 250 | 227 | 0 | 6 |
+
+The remaining cases include two computations that exhausted the work
+budget, two that exhausted the normal term budget, one structural depth
+limit and one unresolved projection comparison.
 
 These figures describe a local run on the labeled files only.
 The [official leaderboard](https://arena.lean-lang.org/) evaluates its
@@ -99,7 +106,7 @@ each encoded as UTF-8 followed by a zero byte and the 32-byte SHA-256
 of that file. This ignores gzip timestamps and archive order.
 
 ```text
-b964a4aa5e6d7705c70bf40d2208e07a0e41153e9df85cec363d1f2c25759d4a
+0033c72c3559d4f5b476b6ff6bb29001a11595e35ed08c8a9e9686550973bbf5
 ```
 
 ## Tests and provenance

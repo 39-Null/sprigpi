@@ -41,8 +41,9 @@ the default checker can spend up to 2,048 ticks per completed declaration,
 capped at 4,000,000 total. Explicit limits passed to decide are fixed.
 The node and depth guards remain independent of that allowance.
 Ticks account for core operations such as type synthesis,
-level evaluation, substitution, construction or comparison. A declaration
-has at most eight universe parameters, an ordinary typing context at most 96 consecutive
+level evaluation, substitution, construction or comparison. An ordinary
+declaration has up to 128 universe parameters. Family checking retains its
+eight-parameter bound. An ordinary typing context has at most 96 consecutive
 runs of identical slots, and a region at most 65,536 normal nodes. The runs
 preserve every logical index and the original domain and optional assignment.
 For a single nonrecursive, unindexed record with many fields, two private
@@ -58,6 +59,56 @@ Closed raw expressions can share an inference result across term contexts.
 The key always retains the universe assignment. Open expressions preserve
 their entire dependent context. Constants are cached only after checking
 their instantiation under the corresponding symbolic assignment.
+
+## Wide universe declarations
+
+For 9 to 128 parameters, [guarded.py](guarded.py) represents a level as
+a maximum of guarded terms. Each guard is a set of parameters that must
+all be positive. A variable term includes its own parameter in the set.
+On its support it contributes the parameter minus one plus a positive
+height. Constants contribute just their height.
+
+Successor raises every height and includes an unconditional one for the
+case where no guard holds. For `imax a b`, a term of `a` contributes only
+when some term of `b` is positive. Pairwise unions of their guards express
+exactly those alternatives. A term may be dropped when a weaker guard
+already provides at least the same height and covers its unbounded part.
+Work is charged to the original budget. Intermediate tables are capped at
+1,024 entries. An inconclusive uniform check declines without enumerating
+an exponential partition.
+
+## Closed let chains
+
+A closed chain of at least 128 lets is checked in source order. Each
+binding must produce a closed domain and value. An identical assignment
+using at most the last binder may reuse a checked result when its output
+slot equals its input slot. The next evaluation then has the same input.
+Every copy still contributes one binder. Changing either the annotation
+or the expression forces a fresh check. [Boundary tests](test_closed_lets.py)
+exercise indices on both sides of the 16-bit boundary.
+
+## Dependent nested recursion
+
+[dependent_nested.py](dependent_nested.py) checks a ground family with
+a single constructor ending in a function field `P xs → C T`. The domain
+may mention the preceding fields but may not contain the recursive type.
+The previously checked container must take exactly one type parameter,
+and each of its fields must be that parameter or the same container at
+that parameter. Both recursors, all their minors and every rule are
+reconstructed before installation. During reduction the checker derives
+the function domain by instantiating the preceding constructor fields.
+Open terms are lifted before forming the pointwise induction hypothesis.
+
+## Scalar fields of long folds
+
+A stalled check involving a suspended projection can retry in a private
+pass under the same budget. Existing decisions, including negative
+certificates, take priority. For the first field of a closed natural
+number fold, the checker requires a numeral seed and a step that reads
+the previous state only through that field. A repeated consecutive
+numeral proves the rest by induction. A different field, an index
+dependency or an oscillation cannot establish this certificate. Failure
+preserves the original result and guards.
 
 ## Reusing a checked identity
 
