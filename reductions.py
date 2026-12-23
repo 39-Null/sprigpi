@@ -187,6 +187,7 @@ def reduce_app(nf, fn, major):
         return None
     family = nf.raw.name(spec["name"])
     defer = False
+    open_run = None
     if (nf.nodes[major][0] == "NatRun" and head[1] == ("Nat", "rec")
             and family == ("Nat",) and p == n == 0 and len(ctors) == 2
             and [c.name for c in ctors] == [("Nat", "zero"), ("Nat", "succ")]
@@ -202,6 +203,10 @@ def reduce_app(nf, fn, major):
             # A closed function-valued fold may be used only reflexively
             # or under a branch that discards it. Retain the entire call.
             return nf.suspend(fn, major)
+        # Save only validated, non-indexed Nat successor runs. Closed
+        # calls keep their existing suspension policy.
+        if nf.need[fn] or nf.need[major]:
+            open_run = nf.nodes[major]
         # A complete descent takes at least two traversal frames per
         # successor. Try any nonrecursive branch below before suspending.
         defer = (nf.allow_suspension and nf.nodes[major][3] > 8192
@@ -251,6 +256,25 @@ def reduce_app(nf, fn, major):
             return (yield nf._edit(branch[2], 0, -1))
         if defer:
             return nf.suspend(fn, major)
+        if open_run is not None and 4096 <= open_run[3] <= 65536:
+            # Unroll the same equation from the residual tail. This also
+            # handles a neutral tail and an open motive. Do not pass a
+            # dummy predecessor: the result type may depend on its value.
+            _, successor, tail, count = open_run
+            value = yield nf._apply(fn, tail)
+            step = nf.nodes[prefix[2]]
+            invariant = step[0] == "Lam" and not (nf.support[step[2]] & 1)
+            for i in range(count):
+                nf.budget.tick()
+                if invariant:
+                    # result has already been lowered through this binder.
+                    minor = result
+                else:
+                    pred = nf.numeral(successor, tail, i)
+                    minor = yield nf._apply(prefix[2], pred)
+                value = yield nf._apply(minor, value)
+            nf.budget.completed_run(count)
+            return value
     functional = nf.raw.function_fields.get(ctors[idx].name, {})
     if (n or functional) and recursive:
         # Rebuild the recursive call at the field's indices. Reusing the

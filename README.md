@@ -1,4 +1,4 @@
-# SprigPi 0.6.0
+# SprigPi 0.7.0
 
 SprigPi is an experimental, independent type checker for a fragment of
 Lean 4 with dependent functions and inductive declarations.
@@ -14,13 +14,13 @@ terms carry explicit conditions on the parameters.
 
 ## What changed
 
-- Ordinary declarations can have up to 128 universe parameters.
-- Long chains of local definitions can reuse a checked assignment
-  while keeping the original binder indices.
-- A nested recursive field can be a function whose input type depends
-  on earlier constructor fields.
-- Some large natural-number computations stop early once the projected
-  result has been proved stable.
+- Long open natural number folds can run iteratively.
+- A private replay can distinguish a stuck chain of eliminators from
+  a constructor when checking an application.
+- The pass cache prefers retaining more instantiated constants.
+- [trace_work.py](trace_work.py) reports work by declaration.
+- The optional [Rust indexer](index/README.md) scans full Init and Std
+  exports. It has no authority over proof decisions.
 
 [Implementation notes](DESIGN.md) describe the supported fragment,
 conversion guards and resource limits.
@@ -67,19 +67,17 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 
 ## Local evaluation
 
-On the same 483 labeled files, 0.6.0 decided four cases left open
-by 0.5.0. Three were valid and one was invalid. All 473 earlier
-decisions were preserved. For both versions a separate CLI process
-per file agreed with the in-process checker on every verdict.
+On the same 483 labeled files, 0.7.0 preserves all 477 prior decisions
+and rejects one more invalid input. Separate per-file CLI processes
+and in-process checking agreed on every verdict and diagnostic.
 
 | Version | Valid accepted / 255 | Invalid rejected / 228 | Wrong | Declined |
 | --- | ---: | ---: | ---: | ---: |
-| [0.5.0](https://github.com/39-Null/sprigpi/tree/cc789d99cf5075aaf0c07ca2eb61e9a213ac9e88) | 247 | 226 | 0 | 10 |
-| 0.6.0 | 250 | 227 | 0 | 6 |
+| [0.6.0](https://github.com/39-Null/sprigpi/tree/c64be57fd7954fca86aabf5f065d688b7f1cea17) | 250 | 227 | 0 | 6 |
+| 0.7.0 | 250 | 228 | 0 | 5 |
 
-The remaining cases include two computations that exhausted the work
-budget, two that exhausted the normal term budget, one structural depth
-limit and one unresolved projection comparison.
+Two computations exhausted the work budget, two exhausted the normal
+term budget and one projection comparison remained unresolved.
 
 These figures describe a local run on the labeled files only.
 The [official leaderboard](https://arena.lean-lang.org/) evaluates its

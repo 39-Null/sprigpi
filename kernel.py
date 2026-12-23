@@ -112,6 +112,13 @@ class Budget:
         self.delays = (self.delays + ((arena, term),)
                        if self.delays is not None and len(self.delays) < 2 else None)
 
+    def completed_run(self, count):
+        # One high-water allowance for replaying completed open folds.
+        # Repeated computations cannot accumulate credit. Fixed budgets
+        # and the global adaptive ceiling are unchanged.
+        if self.adaptive:
+            self.limit = max(self.limit, min(4_000_000, count * 256))
+
     def tick(self):
         self.steps += 1
         if self.steps > self.limit:
@@ -1930,6 +1937,9 @@ class Pass:
                     window = []
                 pi = nf.nodes[ty]
                 if pi[0] != "Pi":
+                    if self.prove_apart:
+                        from apart import certify
+                        certify(self, ty, None, ctx)
                     raise Reject("applied a non-function")
                 domain = nf.instantiate_many(pi[1], window)
                 if nf.support[pi[2]] & 1:
@@ -2333,7 +2343,10 @@ class PassCache:
                 or len(region.typed) + len(region.inferred_types) > 32768):
             return
         if len(self.slots) == 3:
-            del self.slots[next(iter(self.slots))]
+            # Prefer retaining more instantiated signatures. Iteration order
+            # breaks ties in favour of evicting the oldest entry.
+            victim = min(self.slots, key=lambda key: len(self.slots[key].constants))
+            del self.slots[victim]
         key = (region.zero,) if region.keep_maps else region.zero
         self.slots[key] = region
 

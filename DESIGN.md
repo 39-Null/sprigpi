@@ -38,7 +38,9 @@ fragment without inductive blocks.
 The per-file limits are 2,097,152 rows, 128 MiB total, 16 MiB per row and an initial 400,000 work ticks.
 When that allowance is exhausted after at least 256 completed declarations,
 the default checker can spend up to 2,048 ticks per completed declaration,
-capped at 4,000,000 total. Explicit limits passed to decide are fixed.
+capped at 4,000,000 total. A completed iterative open run can raise the
+adaptive allowance to 256 times the largest such run, with the same
+absolute ceiling. Replays earn no cumulative credit. Explicit limits passed to decide are fixed.
 The node and depth guards remain independent of that allowance.
 Ticks account for core operations such as type synthesis,
 level evaluation, substitution, construction or comparison. An ordinary
@@ -439,3 +441,35 @@ return distinct protected variables, one bound by the function and the
 other strictly outside. This test requires a closed data domain with
 multiple constructors and rules out proof irrelevance and record eta.
 The ordinary conversion checker still decides the enclosing comparison.
+
+
+## Iterative open folds and disjoint indices
+
+For an already validated unary natural recursor on an open call with
+4,096 to 65,536 compact successors, the reducer first handles the residual
+tail. It then applies the step in ascending predecessor order. If the
+predecessor binder is unused, its previously instantiated minor is valid
+at each iteration. The ordinary branch for an unused induction hypothesis
+still runs first. The frame cap, normal node cap and explicit budget remain
+in force. Every iteration costs work even on a cache hit.
+
+A second, strict pass on a failed theorem may find an application whose
+function type is blocked by a singleton eliminator. A new disjointness
+witness compares two functions on a checked two-constructor data type.
+One returns a constructor, the other returns a stuck eliminator, possibly
+beneath a chain of ordinary case splits on that data type. The inner
+equality has incompatible function indices (identity and a captured
+variable), with a rigid local proof head. Each outer data recursor has
+neither K nor eta reduction. Its major therefore stays neutral in this
+context. This witness can only support a rejection in a private pass.
+An inconclusive check preserves the existing guard.
+
+## Tracing
+
+Run `python -B trace_work.py FILE.ndjson > trace.jsonl`. Each JSON line
+gives the ending wire row of a declaration or block, name components,
+start tick, ticks spent and change in installed count. A final diagnostic
+on stderr describes the stopping point. Use `--limit N` for an explicit
+budget. Tracing ends at the first semantic stop and omits the checker's
+remaining wire scan. A returned row may be quarantined. Never use the
+trace as an Arena verdict.

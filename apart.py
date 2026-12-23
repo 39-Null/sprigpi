@@ -77,13 +77,62 @@ class _Witness:
         _need(dom == [self.type, ("V", 0)] and f == h
               and tuple(self.n[k] for k in args) == (("V", 1), ("V", 0), ("V", 0)))
 
-    def functions(self, ty, left, right):
+    def functions(self, ty, left, right, depth=None):
         # At D -> D, one function returns its argument and the other a
         # captured variable, for a rigid non-eta, non-propositional D.
         f = self.n[ty]
         x, y = self.n[left], self.n[right]
         _need(f[0] == "Pi" and f[1] == f[2] and x[:2] == y[:2] == ("Lam", f[1]))
-        _need(separates_binder(self.nf, x, y))
+        if not separates_binder(self.nf, x, y):
+            self.neutral_chain(f[1], x[2], y[2], depth)
+
+    def neutral_chain(self, domain, a, b, depth):
+        """Distinguish a constructor from a chain of stuck data recursors.
+
+        Only the major determines whether a non-K, non-eta enumeration
+        recursor can reduce. Follow that edge to a separately certified
+        stuck equality eliminator under the lambda, without recursion.
+        """
+        _need(depth is not None)
+        spec, ctors = self.family(domain, 0)
+        _, sort = self.signature(domain, 0)
+        _need(self.n[sort] == self.type and not self.n[domain][2]
+              and not spec["hasEta"] and not spec["isRec"] and not spec["isK"]
+              and not spec["isImpredicative"] and spec["hasLargeElim"]
+              and len(ctors) == 2)
+        for ctor in ctors:
+            _need(self.raw.widths[ctor.name] == 0)
+
+        def is_point(term):
+            node = self.n[term]
+            return (node[0] == "Rigid" and self.nf.rigid_types.get(term) == domain
+                    and node[1] in (ctors[0].name, ctors[1].name))
+
+        _need(is_point(a) != is_point(b))
+        term = b if is_point(a) else a
+        while self.nf.lengths[term] == 4:
+            head, (motive, u, v, term) = self.spine(term, 4)
+            _, name, levels = self.n[head]
+            _need(name in self.raw.recursors and name not in self.raw.mutual
+                  and self.raw.recursors[name][0] is spec
+                  and levels == (self.z.succ(),)
+                  and self.n[motive] == ("Lam", domain, domain)
+                  and is_point(u) and is_point(v))
+
+        # Stop at one equality elimination. Its witness must be a rigid
+        # local (possibly applied), and its two indices identity vs capture.
+        head, (ty, x, _, _, y, major) = self.spine(term, 6)
+        _, name, levels = self.n[head]
+        _need(name in self.raw.recursors and name not in self.raw.mutual)
+        eq = self.raw.recursors[name][0]
+        key = ("Rigid", self.raw.name(eq["name"]), levels[1:])
+        _need(key in self.nf.ids)
+        self.identity(self.nf.ids[key])
+        h = self.n[self.nf.heads[major]]
+        _need(h[0] == "V" and h[1] < depth + 1
+              and self.n[ty] == ("Pi", domain, domain)
+              and self.n[x][:2] == self.n[y][:2] == ("Lam", domain)
+              and separates_binder(self.nf, self.n[x], self.n[y]))
 
     def wrapped(self, ty, left, right):
         # C : (A : Type) -> A -> F A. Here A is Prop, so its payload
@@ -133,7 +182,7 @@ class _Witness:
             _need(h[0] == "Rigid" and h[1] in self.known
                   and self.known[h[1]].tag in ("axiom", "thm"))
         if self.n[ty][0] == "Pi":
-            self.functions(ty, x, y)
+            self.functions(ty, x, y, len(ctx))
         else:
             self.wrapped(ty, x, y)
 
