@@ -981,6 +981,12 @@ class Normal:
             arg = self.make("V", 0)
             x = self.apply(self.lift(left, 1), arg)
             y = self.apply(self.lift(right, 1), arg)
+            if (x != y and self.raw is not None and self.allow_suspension
+                    and self.budget.pending_k and not self.budget.pending_application
+                    and not self.budget.abstracted):
+                from reductions import eta_k_minor
+                x = eta_k_minor(self, x, arg, extended)
+                y = eta_k_minor(self, y, arg, extended)
             self._equal_at(x, y, body, extended)
         else:
             if self.raw is not None and self.raw.recursors:

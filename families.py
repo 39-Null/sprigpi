@@ -19,7 +19,9 @@ def sig(reader, item, tag):
     require(len(args) <= 8 and all(args), "family universe limit")
     valid(len(set(args)) == len(args), "duplicate family universe parameter")
     name = reader.name(item["name"])
-    require(name, "anonymous family member")
+    # Permit the root Name as the principal family. Its generated
+    # recursor is then the one-component Name ("rec",).
+    require(name or tag == "family", "anonymous family member")
     return Declaration(tag, name, args, ref(reader.exprs, item["type"]), None)
 
 
@@ -290,6 +292,7 @@ def check_block(reader, group, known, budget, checker):
     constructors = [sig(reader, t, "ctor") for t in cs]
     recursors = [sig(reader, t, "rec") for t in rs]
     names = [d.name for d in decls]
+    require(len(names) == 1 or all(names), "anonymous mutual family")
     slots = [d.name for d in decls + constructors + recursors]
     valid(len(set(slots)) == len(slots) and not any(i in known for i in slots),
           "duplicate family member")

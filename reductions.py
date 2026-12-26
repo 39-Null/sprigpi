@@ -168,6 +168,41 @@ def distinct_data(nf, x, y):
     return node[0] == "Sort" and not node[1].may_zero
 
 
+def eta_k_minor(nf, term, fresh, ctx):
+    """Try iota on a K application exposed by typed function eta.
+
+    The fresh major has a known type in this context. Conversion can
+    identify an index with the constructor's index by proof irrelevance
+    or structure eta, even where normal node identifiers differ. Never
+    use the result outside this comparison or clear a pending guard.
+    """
+    h = nf.nodes[nf.heads[term]]
+    if (h[0] != "Rigid" or h[1] not in nf.raw.recursors
+            or h[1] in nf.raw.mutual or nf.nodes[term][0] != "App"
+            or nf.nodes[term][2] != fresh):
+        return term
+    spec, ctors = nf.raw.recursors[h[1]]
+    p, n = spec["numParams"], spec["numIndices"]
+    if (not spec["isK"] or not spec["hasLargeElim"] or not n
+            or len(ctors) != 1 or nf.raw.widths[ctors[0].name] != 0
+            or nf.lengths[term] != p + n + 3):
+        return term
+    _, args = split(term, nf)
+    domain = nf._head_type(fresh, ctx)
+    family, indices = split(domain, nf)
+    if (family != ("Rigid", nf.raw.name(spec["name"]), h[2][1:])
+            or indices != args[:p] + args[p+2:-1]):
+        return term
+    _, annot = nf.constant(ctors[0].name, h[2][1:])
+    for arg in args[:p]:
+        annot = nf.instantiate(nf._function(annot)[1], arg)
+    try:
+        nf.equal_types(annot, domain, ctx)
+    except Reject:
+        return term
+    return args[p+1]
+
+
 def reduce_app(nf, fn, major):
     head, prefix = split(fn, nf)
     if head[0] != "Rigid":

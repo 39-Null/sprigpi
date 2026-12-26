@@ -1,4 +1,4 @@
-# SprigPi · Arena release 0.2.1
+# SprigPi
 
 SprigPi is an experimental, independent type checker for a fragment of
 Lean 4 with dependent functions and inductive declarations.
@@ -14,13 +14,24 @@ terms carry explicit conditions on the parameters.
 
 ## Arena releases
 
-The Arena version counts submissions. This release follows
+The Arena version counts submissions. The pinned [0.2.1 release](https://github.com/39-Null/sprigpi/tree/91a50d6720da31f6f9cf6b2c9a803a519aaa268d) follows
 [Arena 0.2.0](https://github.com/leanprover/lean-kernel-arena/pull/527)
 and includes the intervening development work through
 [0.7.0](https://github.com/39-Null/sprigpi/tree/6bbef6daf0757713756eadaca4cdb4bcea2057f1).
 The optional Rust indexer has its own package version.
 
-## What changed
+## Development since Arena 0.2.1
+
+- Safe definitions and the main name of a single inductive family can use
+  the root name. Other declarations still have separate name restrictions.
+- Function comparison can reduce a partially applied K recursor after
+  introducing a typed argument. This requires a single nullary constructor
+  and a check that its instantiated type converts to the argument type
+  in the current context. An unresolved check stays pending.
+- [Regression tests](test_root_eta.py) cover mismatched indices, different
+  branches, repeated root names and both directions of conversion.
+
+## Changes in the pinned release
 
 - Replaying an earlier transparent definition in a value position can
   defer rebuilding its type. Typed uses still check the full annotation.
@@ -79,14 +90,16 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 
 ## Local evaluation
 
-Both Arena revisions were run against the same 483 labeled files.
-A separate CLI process per file agreed with the in-process checker
-on all verdicts. All 290 prior decisions were preserved.
+The two rows use the same 492 labeled files from the December 26, 2026
+download. Separate command-line processes and in-process runs agreed on
+the development build. All 482 decisions from the pinned build were
+preserved. Two more valid inputs were accepted and three more invalid
+inputs were rejected.
 
-| Arena release | Valid accepted / 255 | Invalid rejected / 228 | Wrong | Declined |
+| Build | Valid accepted / 258 | Invalid rejected / 234 | Wrong | Declined |
 | --- | ---: | ---: | ---: | ---: |
-| [0.2.0](https://github.com/39-Null/sprigpi/tree/615aa033f76b9816c990f8c705f3c7f24ac5417a) | 151 | 139 | 0 | 193 |
-| 0.2.1 | 250 | 228 | 0 | 5 |
+| Arena 0.2.1 | 251 | 231 | 0 | 10 |
+| Current main | 253 | 234 | 0 | 5 |
 
 Two computations exhausted the work budget, two exhausted the normal
 term budget and one projection comparison remained unresolved.
@@ -116,7 +129,7 @@ each encoded as UTF-8 followed by a zero byte and the 32-byte SHA-256
 of that file. This ignores gzip timestamps and archive order.
 
 ```text
-0033c72c3559d4f5b476b6ff6bb29001a11595e35ed08c8a9e9686550973bbf5
+959a4b91b66af35ffdd7ac7b0dde0acb7faaa20abfed746ae90664cbbd7fdb76
 ```
 
 ## Tests and provenance

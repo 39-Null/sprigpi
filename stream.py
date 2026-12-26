@@ -419,7 +419,10 @@ class Reader:
         else:
             raise Decline("unsupported declaration " + tag)
         name = self.name(obj["name"])
-        require(name, "anonymous declaration")
+        # The root Name is a legitimate constant name, not a missing
+        # declaration or a shorthand for a built-in. Safe definitions
+        # use the same lookup, freshness and type checks at this key.
+        require(name or tag == "def", "anonymous declaration")
         group = tuple(self.name(i) for i in array(obj.get("all", [])))
         params = tuple(self.name(i) for i in array(obj["levelParams"]))
         require(len(params) <= 128 and all(params), "universe binder limit or anonymous binder")
