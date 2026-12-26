@@ -31,6 +31,14 @@ The optional Rust indexer has its own package version.
 - [Regression tests](test_root_eta.py) cover mismatched indices, different
   branches, repeated root names and both directions of conversion.
 
+A restricted composition of natural-number folds now reduces without
+building the full intermediate numeral. The checker verifies the
+producer's additive step, every base residue, the open recursive
+equation and a bound on the available recursion depth. If an equation
+cannot be certified, the shortcut does not apply. The limits on work
+and normal terms are unchanged. See [residue.py](residue.py) and
+[its tests](test_residue.py).
+
 ## Changes in the pinned release
 
 - Replaying an earlier transparent definition in a value position can
@@ -93,16 +101,16 @@ For the [Lean Kernel Arena](https://arena.lean-lang.org/), use
 The two rows use the same 492 labeled files from the December 26, 2026
 download. Separate command-line processes and in-process runs agreed on
 the development build. All 482 decisions from the pinned build were
-preserved. Two more valid inputs were accepted and three more invalid
+preserved. Three more valid inputs were accepted and three more invalid
 inputs were rejected.
 
 | Build | Valid accepted / 258 | Invalid rejected / 234 | Wrong | Declined |
 | --- | ---: | ---: | ---: | ---: |
 | Arena 0.2.1 | 251 | 231 | 0 | 10 |
-| Current main | 253 | 234 | 0 | 5 |
+| Current main | 254 | 234 | 0 | 4 |
 
-Two computations exhausted the work budget, two exhausted the normal
-term budget and one projection comparison remained unresolved.
+Two computations exhausted the work budget and two exhausted the normal
+term budget.
 
 These figures describe a local run on the labeled files only.
 The [official leaderboard](https://arena.lean-lang.org/) evaluates its

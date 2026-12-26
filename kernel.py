@@ -670,6 +670,12 @@ class Normal:
                         arity = self.raw.mutual[head[1]][0]
                     if not spec["hasLargeElim"] or self.lengths[fn] != arity:
                         return self.make("App", fn, arg)
+                    if (head[1] == ("Nat", "rec") and self.nodes[arg][0] == "Proj"
+                            and self.nodes[self.nodes[arg][3]][0] == "Deferred"):
+                        from residue import reduce_periodic
+                        result = reduce_periodic(self, fn, arg)
+                        if result is not None:
+                            return result
                     if self.nodes[self.heads[arg]][0] == "Shift":
                         # An open predecessor chain may be exposed by
                         # substitution or one checked constructor equation.
